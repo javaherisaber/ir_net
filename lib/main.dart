@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:ir_net/data/leak_item.dart';
 import 'package:ir_net/data/shared_preferences.dart';
 import 'package:ir_net/utils/platform.dart';
@@ -25,9 +26,11 @@ void main() async {
   // Before anything reads settings or the database.
   await migrateFromMacSandbox();
   await initWindowManager();
-  await initSingleInstance();
-  await initWinToast();
-  await initLaunchAtStartup();
+  if (!kIsWeb) {
+    await initSingleInstance();
+    await initWinToast();
+    await initLaunchAtStartup();
+  }
   await initSharedPreferences();
   await AppInfo.load();
   await initSentry();

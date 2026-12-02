@@ -207,6 +207,9 @@ class DesktopVpnEngine implements VpnEngine {
   /// The live connection's local HTTP inbound (health checks go through it).
   int? _httpPort;
 
+  /// Independent control path for comparing the OS route with the VPN in TUN mode.
+  String? get diagnosticProxy => _httpPort == null ? null : '127.0.0.1:$_httpPort';
+
   /// Tunnel mode: the interface the default route used before the tunnel.
   String? _tunnelInterface;
 

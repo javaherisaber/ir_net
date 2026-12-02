@@ -12,6 +12,7 @@ import 'connection_widgets.dart';
 import 'export_widgets.dart';
 import 'leak_widgets.dart';
 import 'quality_widgets.dart';
+import 'shield_widgets.dart';
 import 'speed_widgets.dart';
 import 'theme.dart';
 import 'usage_widgets.dart';
@@ -52,6 +53,8 @@ class OverviewSection extends StatelessWidget {
           VpnSummaryCard(onTap: onOpenVpn, compact: compact),
           SizedBox(height: gap),
         ],
+        ShieldSummaryCard(onTap: onOpenConnection),
+        SizedBox(height: gap),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -93,6 +96,7 @@ class LeakSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (kIsWeb) return const Text('Site reachability checks are available in the desktop and mobile apps.');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -144,7 +148,11 @@ class ConnectionSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ConnectionDetails(compact: compact);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const ShieldCard(),
+      const SizedBox(height: 14),
+      ConnectionDetails(compact: compact),
+    ]);
   }
 }
 

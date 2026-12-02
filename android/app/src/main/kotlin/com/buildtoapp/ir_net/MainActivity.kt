@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private var systemChannel: MethodChannel? = null
+    private val shieldLocation by lazy { ShieldLocation(this) }
     private var vpnStatus: VpnStatusStream? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -57,6 +58,9 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NOTIFY_CHANNEL)
             .setMethodCallHandler(AlertNotifier(applicationContext))
 
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ir_net/shield_location")
+            .setMethodCallHandler(shieldLocation)
+
         val status = VpnStatusStream(applicationContext)
         vpnStatus = status
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, VPN_STATUS_CHANNEL).setStreamHandler(status)
@@ -76,8 +80,12 @@ class MainActivity : FlutterActivity() {
                     )
                     result.success(null)
                 }
-                // DNS servers of the active network, for the Connection
-                // section; Private DNS shows by its host name.
+                "appUsesVpn" -> {
+                    val cm = getSystemService(android.net.ConnectivityManager::class.java)
+                    val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+                    result.success(caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true)
+                }
+                // DNS servers of the active network, for the Connection section.
                 "dnsServers" -> {
                     val cm = getSystemService(android.net.ConnectivityManager::class.java)
                     val lp = cm?.activeNetwork?.let { cm.getLinkProperties(it) }
@@ -105,7 +113,13 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == ShieldLocation.REQUEST) shieldLocation.permissionResult()
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        shieldLocation.close()
         systemChannel?.let { IpMonitor.detach(it) }
         systemChannel = null
         vpnStatus?.onCancel(null)

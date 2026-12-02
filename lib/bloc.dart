@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
@@ -20,6 +21,9 @@ import 'package:ir_net/utils/system_tray.dart';
 import 'package:latlng/latlng.dart';
 import 'package:rxdart/rxdart.dart';
 
+import 'shield/shield_monitor.dart';
+import 'shield/shield_report.dart';
+import 'v2ray/vpn_engine.dart';
 import 'quality_bloc.dart';
 import 'speed_bloc.dart';
 import 'usage_bloc.dart';
@@ -38,6 +42,35 @@ class AppBloc with AppSystemTray {
   final _leakChecklist = BehaviorSubject<List<LeakItem>>();
   final _localNetwork = BehaviorSubject<LocalNetworksResult>();
   final _kerioBalance = BehaviorSubject<KerioBalance>();
+
+  late final shield = ShieldMonitor(
+    route: _shieldRoute,
+    monitorInBackground: !kIsWeb && Platform.isAndroid,
+    onExposure: (count) => _showToast(
+      'Your previous public IP was visible in $count protocol ${count == 1 ? 'check' : 'checks'}.',
+      title: 'Connection shield',
+      id: 'shield-exposure',
+    ),
+    routeChanges: () => v2ray.state
+        .map((s) => (s.loaded, s.connection.phase, s.connection.since, s.connection.activeProfileId, s.networkCut))
+        .distinct()
+        .skip(1),
+  );
+  AppLifecycleListener? _shieldLifecycle;
+
+  ShieldRoute? _shieldRoute() {
+    final s = v2ray.value;
+    if (!s.loaded || s.connection.isBusy || s.networkCut) return null;
+    final engine = v2ray.engine;
+    final coreProxy = s.connection.httpProxy ?? (engine is DesktopVpnEngine ? engine.diagnosticProxy : null);
+    final connected = s.connection.isConnected;
+    return (
+      mode: connected ? s.connection.mode ?? s.mode : null,
+      proxy: connected ? coreProxy : _proxyServer,
+      udpProxy: v2ray.udpProxy,
+      android: !kIsWeb && Platform.isAndroid,
+    );
+  }
 
   QualityBloc? _quality;
   UsageBloc? _usage;
@@ -129,6 +162,14 @@ class AppBloc with AppSystemTray {
     v2ray.initialize();
     speed.initialize();
     unawaited(speed.checkPing());
+    if (kIsWeb || Platform.isAndroid || Platform.isIOS) {
+      void lifecycle(AppLifecycleState state) => shield.setBackground(
+          state == AppLifecycleState.hidden || state == AppLifecycleState.paused || state == AppLifecycleState.detached);
+      _shieldLifecycle = AppLifecycleListener(onStateChange: lifecycle);
+      final current = WidgetsBinding.instance.lifecycleState;
+      if (current != null) lifecycle(current);
+    }
+    unawaited(shield.initialize());
     _startUpdateChecks();
   }
 
@@ -174,6 +215,7 @@ class AppBloc with AppSystemTray {
   bool _asleep = false;
 
   Future<void> _onSleep() async {
+    shield.setSleeping(true);
     await quality.onSleep();
     if (!await AppSharedPreferences.stopOnSleep) return;
     _asleep = true;
@@ -184,6 +226,7 @@ class AppBloc with AppSystemTray {
   Future<void> _onWake() async {
     final paused = _asleep;
     _asleep = false;
+    shield.setSleeping(false);
     quality.onWake();
     v2ray.onNetworkChanged();
     if (paused) unawaited(v2ray.resumeAfterSleep());
@@ -234,6 +277,7 @@ class AppBloc with AppSystemTray {
   }
 
   void _verifyLeakedSites() async {
+    if (kIsWeb) return; // The monitored-site checker needs native sockets.
     _foundALeakedSite = false;
     _updateCountryTrayIcon();
     final checklist = _leakChecklist.valueOrNull;
@@ -244,7 +288,8 @@ class AppBloc with AppSystemTray {
     }
   }
 
-  IOClient get _client {
+  http.Client get _client {
+    if (kIsWeb) return http.Client();
     final httpClient = HttpClient();
     final proxy = _effectiveProxy;
     if (proxy != null) {
@@ -284,6 +329,9 @@ class AppBloc with AppSystemTray {
   void _subscribeConnectivityChange() {
     Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> result) async {
       if (_asleep) return; // network blips while asleep; the wake refreshes everything
+      final online = !result.contains(ConnectivityResult.none);
+      shield.setOnline(online);
+      if (online) shield.networkChanged();
       quality.onNetworkChanged();
       v2ray.onNetworkChanged();
       if (result.contains(ConnectivityResult.none)) {
@@ -316,6 +364,7 @@ class AppBloc with AppSystemTray {
   }
 
   void _pingGoogle() async {
+    if (kIsWeb) return; // A browser cannot send this cross-origin native reachability probe.
     try {
       _isPingingGoogle = true;
       final url = Uri.parse('https://google.com');
@@ -340,7 +389,7 @@ class AppBloc with AppSystemTray {
   /// Looks up where the traffic comes out. [force] skips a recent answer
   /// (Android reuses one under 15 s old for the periodic check).
   Future<void> _checkIpLocation({bool force = true}) async {
-    if (Platform.isAndroid) return _requestAndroidIpLookup(force: force);
+    if (!kIsWeb && Platform.isAndroid) return _requestAndroidIpLookup(force: force);
     http.Response response;
     try {
       final ipv4 = (await _client.get(Uri.parse("https://api.ipify.org"))).body;
@@ -363,6 +412,9 @@ class AppBloc with AppSystemTray {
     final lat = json['lat'], lon = json['lon'];
     if (lat is num && lon is num) {
       _latLng.sink.add(LatLng(lat.toDouble(), lon.toDouble()));
+    }
+    if (json is Map && json['query'] is String && json['countryCode'] is String) {
+      shield.onPublicIp(json['query'], json['countryCode']);
     }
     _ipLookupResult.value = json;
     quality.onIpLookup(json);
@@ -459,6 +511,7 @@ class AppBloc with AppSystemTray {
   }
 
   Future<void> _checkProxySettings() async {
+    if (kIsWeb) return;
     unawaited(_refreshLocalNetwork());
     if (!Platform.isWindows) return;
     final proxyResult = await AppCmd.getProxySettings();
@@ -520,6 +573,8 @@ class AppBloc with AppSystemTray {
     _stopAndroidService();
     // Persist the last few seconds of quality / usage data, and put the
     // system proxy back (desktop) before the VPN core goes away with us.
+    _shieldLifecycle?.dispose();
+    shield.dispose();
     _speed?.cancel();
     await Future.wait([
       Future.wait([quality.dispose(), usage.dispose()]).timeout(const Duration(seconds: 2), onTimeout: () => []),
