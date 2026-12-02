@@ -28,6 +28,7 @@ import 'package:ir_net/ui/export_widgets.dart';
 import 'package:ir_net/ui/nav_shell.dart';
 import 'package:ir_net/ui/quality_widgets.dart';
 import 'package:ir_net/ui/shield_widgets.dart';
+import 'package:ir_net/ui/speed_widgets.dart';
 import 'package:ir_net/ui/sections.dart';
 import 'package:ir_net/ui/theme.dart';
 import 'package:ir_net/usage_bloc.dart';
@@ -695,6 +696,19 @@ void main() {
     expect(popScope.canPop, isTrue);
 
     await tester.pumpWidget(const SizedBox());
+    await tearDownBlocs(tester);
+  });
+
+  testWidgets('the startup window fits the whole Overview, with room to spare', (tester) async {
+    await setUpBlocs(tester);
+    // The window minus its title bar, and 40 pt kept for what the live app
+    // adds (more DNS servers, the ping's server under the speed tile).
+    const spare = 40.0;
+    await pumpShell(tester, Size(initialWindowSize.width, initialWindowSize.height - windowTitleBarHeight - spare));
+    await settle(tester);
+    final scroll = find.ancestor(of: find.byType(OverviewSection), matching: find.byType(Scrollable)).first;
+    expect(tester.state<ScrollableState>(scroll).position.maxScrollExtent, 0, reason: 'nothing to scroll');
+    expect(find.byType(SpeedSummaryCard), findsOneWidget);
     await tearDownBlocs(tester);
   });
 
