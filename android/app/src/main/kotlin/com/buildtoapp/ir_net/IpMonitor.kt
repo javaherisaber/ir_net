@@ -116,12 +116,15 @@ object IpMonitor {
         IpLookup.installAuthenticator()
         registerNetworkCallback(ctx)
         registerReceiver(ctx)
+        // Runs for as long as the monitor does: the Kerio login on Wi-Fi.
+        KerioAutoLogin.start(ctx)
         main.postDelayed(poll, POLL_MS)
         request(0)
     }
 
     fun stop() {
         val ctx = app ?: return
+        KerioAutoLogin.stop()
         listOfNotNull(networkCallback, physicalCallback).forEach {
             try {
                 ctx.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it)
