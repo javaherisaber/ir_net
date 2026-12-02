@@ -311,9 +311,13 @@ class _ReportPdf {
 
   pw.Widget _summary() {
     final s = r.total;
-    final score = s.score;
-    final voice = s.call(CallKind.voice);
-    final video = s.call(CallKind.video);
+    // No score, call estimate or status dots on too little data.
+    final score = s.verdict;
+    final voice = s.callVerdict(CallKind.voice);
+    final video = s.callVerdict(CallKind.video);
+    final noCall = s.score == null ? 'no data' : 'too little data';
+    FindingTone rated(QualityMetric metric, double? v) =>
+        s.conclusive ? toneOfRating(metric.rate(v)) : FindingTone.info;
     final via = identical(s.primary, s.http) ? 'HTTPS' : 'UDP';
     final lost = s.primary.sent - s.primary.received;
     String average(String series, double? value) => value == null ? 'no data' : '$series · average';
@@ -321,24 +325,24 @@ class _ReportPdf {
     final servers = selected == null ? r.rows.length : selected.ips.length;
     final noun = selected != null ? 'IP' : (r.grouping == QualityGrouping.server ? 'server' : 'location');
     final tiles = [
-      _kpi('Ping', formatMs(s.latency), toneOfRating(QualityMetric.ping.rate(s.latency)), average(via, s.latency)),
-      _kpi('Jitter', formatMs(s.jitter), toneOfRating(QualityMetric.jitter.rate(s.jitter)), average(via, s.jitter)),
-      _kpi('Packet loss', formatPercent(s.lossPercent), toneOfRating(QualityMetric.loss.rate(s.lossPercent)),
+      _kpi('Ping', formatMs(s.latency), rated(QualityMetric.ping, s.latency), average(via, s.latency)),
+      _kpi('Jitter', formatMs(s.jitter), rated(QualityMetric.jitter, s.jitter), average(via, s.jitter)),
+      _kpi('Packet loss', formatPercent(s.lossPercent), rated(QualityMetric.loss, s.lossPercent),
           s.primary.sent == 0 ? 'no probes' : '$lost of ${s.primary.sent} lost'),
-      _kpi('Real delay', formatMs(s.http.avgRtt), toneOfRating(QualityMetric.delay.rate(s.http.avgRtt)),
+      _kpi('Real delay', formatMs(s.http.avgRtt), rated(QualityMetric.delay, s.http.avgRtt),
           average('HTTPS', s.http.avgRtt)),
-      _kpi('Uptime', formatPercent(s.uptimePercent, digits: 2),
-          toneOfRating(QualityMetric.uptime.rate(s.uptimePercent)), _outageHint()),
+      _kpi('Uptime', formatPercent(s.uptimePercent, digits: 2), rated(QualityMetric.uptime, s.uptimePercent),
+          _outageHint()),
       _kpi('Voice call', voice == null ? '—' : '${formatMosValue(voice.mos)} MOS', toneOfGrade(voice?.grade),
-          voice == null ? 'no data' : voice.grade.label),
+          voice == null ? noCall : voice.grade.label),
       _kpi('Video call', video == null ? '—' : '${formatMosValue(video.mos)} MOS', toneOfGrade(video?.grade),
-          video == null ? 'no data' : video.grade.label),
+          video == null ? noCall : video.grade.label),
       _kpi('Monitored', formatDuration(r.monitored), FindingTone.info, '$servers $noun${servers == 1 ? '' : 's'}'),
     ];
     return pw.Row(
       crossAxisAlignment: pw.CrossAxisAlignment.start,
       children: [
-        _scoreCard(score),
+        _scoreCard(score, missing: s.score == null ? 'No data' : 'Too little data'),
         pw.SizedBox(width: 10),
         pw.Expanded(
           child: pw.Column(children: [
@@ -383,7 +387,8 @@ class _ReportPdf {
         ),
       );
 
-  pw.Widget _scoreCard(QualityScore? score) {
+  /// [missing] is shown in place of the grade when there is no [score].
+  pw.Widget _scoreCard(QualityScore? score, {required String missing}) {
     final tone = toneOfGrade(score?.grade);
     return pw.Container(
       width: 140,
@@ -409,7 +414,7 @@ class _ReportPdf {
               ),
             ],
           ),
-          _pill(score?.grade.label ?? 'No data', tone),
+          _pill(score?.grade.label ?? missing, tone),
           pw.Spacer(),
           _scoreScale(score?.value),
           pw.SizedBox(height: 3),
@@ -611,7 +616,9 @@ class _ReportPdf {
 
   pw.Widget _mos(CallQuality? q) => q == null ? _num('—') : _num(formatMosValue(q.mos), tone: toneOfGrade(q.grade));
 
-  pw.Widget _scoreCell(QualityScore? score) {
+  /// [tooLittle]: there are measurements, but not enough for a score.
+  pw.Widget _scoreCell(QualityScore? score, {bool tooLittle = false}) {
+    if (score == null && tooLittle) return pw.Text('Too little data', style: _ui(6.3, color: _C.ink3));
     if (score == null) return pw.Text('—', style: _mono(7.3, color: _C.ink3));
     final color = _toneColor(toneOfGrade(score.grade));
     return pw.Column(
@@ -631,16 +638,21 @@ class _ReportPdf {
     );
   }
 
-  List<pw.Widget> _statCells(QualityStats s) => [
-        _scoreCell(s.score),
-        _num(formatMs(s.latency), tone: toneOfRating(QualityMetric.ping.rate(s.latency))),
-        _num(formatMs(s.jitter), tone: toneOfRating(QualityMetric.jitter.rate(s.jitter))),
-        _num(formatPercent(s.lossPercent), tone: toneOfRating(QualityMetric.loss.rate(s.lossPercent))),
-        _num(formatMs(s.http.avgRtt)),
-        _num(formatPercent(s.uptimePercent), tone: toneOfRating(QualityMetric.uptime.rate(s.uptimePercent))),
-        _mos(s.call(CallKind.voice)),
-        _mos(s.call(CallKind.video)),
-      ];
+  /// A row's numbers. With too little data for a verdict the measurements
+  /// are listed as they are: no score, call estimate or status dots.
+  List<pw.Widget> _statCells(QualityStats s) {
+    FindingTone? rated(QualityMetric metric, double? v) => s.conclusive ? toneOfRating(metric.rate(v)) : null;
+    return [
+      _scoreCell(s.verdict, tooLittle: s.score != null),
+      _num(formatMs(s.latency), tone: rated(QualityMetric.ping, s.latency)),
+      _num(formatMs(s.jitter), tone: rated(QualityMetric.jitter, s.jitter)),
+      _num(formatPercent(s.lossPercent), tone: rated(QualityMetric.loss, s.lossPercent)),
+      _num(formatMs(s.http.avgRtt)),
+      _num(formatPercent(s.uptimePercent), tone: rated(QualityMetric.uptime, s.uptimePercent)),
+      _mos(s.callVerdict(CallKind.voice)),
+      _mos(s.callVerdict(CallKind.video)),
+    ];
+  }
 
   static const _statHeaders = ['Score', 'Ping', 'Jitter', 'Loss', 'Real delay', 'Uptime', 'Voice', 'Video'];
   static const _statFlex = [1.55, 0.95, 0.9, 0.9, 1.25, 0.95, 0.75, 0.75];
@@ -793,7 +805,8 @@ class _ReportPdf {
               'takes over 2 minutes.'),
       ('Quality score',
           'The ITU-T G.107 E-model R-factor from latency, jitter and loss, scaled to 0–100. '
-              'Excellent ≥ 90, Good ≥ 75, Fair ≥ 60, Poor ≥ 40, Bad below.'),
+              'Excellent ≥ 90, Good ≥ 75, Fair ≥ 60, Poor ≥ 40, Bad below. A server or period is scored '
+              'once it has 15 probes or a minute of monitoring.'),
       ('Call quality (MOS)',
           'Mean opinion score from 1 to 4.5, estimated with the E-model from the same probes. Video tolerates '
               'less loss than voice. Good ≥ 4.03, Fair ≥ 3.6, Poor ≥ 3.1.'),

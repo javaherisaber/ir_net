@@ -47,7 +47,8 @@ class QualityReport {
   /// Size of one [bins] bucket.
   final int binSeconds;
 
-  /// Comparison rows, best score first.
+  /// Comparison rows, best score first; rows with too little data for a
+  /// verdict (see [QualityStats.verdict]) come last.
   final List<ServerQuality> rows;
 
   /// History of the report's scope (see [selected]).
@@ -123,7 +124,7 @@ class QualityReport {
   bool get isEmpty => !total.hasData && callTests.isEmpty;
 
   /// Monitored time in scope (rows stored before durations count 2 s a tick).
-  Duration get monitored => Duration(seconds: (total.seconds > 0 ? total.seconds : total.ticks * 2).round());
+  Duration get monitored => Duration(seconds: total.monitoredSeconds.round());
 
   /// Minutes in scope.
   late final List<QualityWindow> scopeMinutes = selected == null
@@ -164,14 +165,15 @@ class QualityReport {
     return result;
   }();
 
-  /// Buckets that scored below "Good", worst first.
+  /// Buckets that scored below "Good", worst first. A bucket with only a
+  /// few probes in it has no verdict and is not one of them.
   List<QualityBin> worstPeriods({int limit = 6}) {
     final poor = [
       for (final b in bins)
-        if ((b.stats.score?.value ?? 100) < 75) b,
+        if ((b.stats.verdict?.value ?? 100) < 75) b,
     ];
     poor.sort((a, b) {
-      final byScore = a.stats.score!.value.compareTo(b.stats.score!.value);
+      final byScore = a.stats.verdict!.value.compareTo(b.stats.verdict!.value);
       return byScore != 0 ? byScore : (b.stats.lossPercent ?? 0).compareTo(a.stats.lossPercent ?? 0);
     });
     return poor.take(limit).toList();
@@ -185,10 +187,10 @@ class QualityReport {
             if (selected!.ips.contains(t.server)) t,
         ];
 
-  /// Comparison rows that have a score, best first.
+  /// Comparison rows with enough data for a verdict, best first.
   List<ServerQuality> get scoredRows => [
         for (final r in rows)
-          if (r.stats.score != null) r,
+          if (r.stats.verdict != null) r,
       ];
 
   /// Rows whose UDP probes never got an answer while HTTPS worked.

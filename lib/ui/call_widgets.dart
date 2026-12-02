@@ -51,8 +51,10 @@ class CallQualityCard extends StatelessWidget {
         break;
       }
     }
-    final voice = live.recent.call(CallKind.voice);
-    final video = live.recent.call(CallKind.video);
+    // No estimate until there are enough probes for a verdict.
+    final voice = live.recent.callVerdict(CallKind.voice);
+    final video = live.recent.callVerdict(CallKind.video);
+    final measuring = live.measuring ? live.recent.evidence : null;
     final tier = latestHere?.result.tier;
     final videoNote = tier == null
         ? 'Run a call test to check bandwidth for video'
@@ -90,8 +92,8 @@ class CallQualityCard extends StatelessWidget {
           const SizedBox(height: 14),
           LayoutBuilder(builder: (context, c) {
             final tiles = [
-              _CallTile(kind: CallKind.voice, quality: voice, note: source),
-              _CallTile(kind: CallKind.video, quality: video, note: videoNote),
+              _CallTile(kind: CallKind.voice, quality: voice, note: source, measuring: measuring),
+              _CallTile(kind: CallKind.video, quality: video, note: videoNote, measuring: measuring),
             ];
             if (c.maxWidth < 520) {
               return Column(children: [tiles[0], const SizedBox(height: 10), tiles[1]]);
@@ -140,11 +142,14 @@ String formatMbps(double? mbps) {
 }
 
 class _CallTile extends StatelessWidget {
-  const _CallTile({required this.kind, required this.quality, required this.note});
+  const _CallTile({required this.kind, required this.quality, required this.note, this.measuring});
 
   final CallKind kind;
   final CallQuality? quality;
   final String note;
+
+  /// The evidence so far (0–1) while the connection is still being measured.
+  final double? measuring;
 
   @override
   Widget build(BuildContext context) {
@@ -165,7 +170,7 @@ class _CallTile extends StatelessWidget {
                   size: 14, color: AppColors.text3),
               const SizedBox(width: 7),
               Expanded(child: Overline(kind.label)),
-              _MosGrade(q),
+              _MosGrade(q, measuring: measuring),
             ],
           ),
           const SizedBox(height: 8),
@@ -189,11 +194,21 @@ class _CallTile extends StatelessWidget {
 }
 
 class _MosGrade extends StatelessWidget {
-  const _MosGrade(this.quality);
+  const _MosGrade(this.quality, {this.measuring});
   final CallQuality? quality;
+  final double? measuring;
 
   @override
   Widget build(BuildContext context) {
+    final evidence = measuring;
+    if (evidence != null) {
+      return Pill(
+        label: measuringLabel,
+        leading: EvidenceRing(evidence),
+        textColor: AppColors.accent,
+        background: AppColors.accentSoft,
+      );
+    }
     final grade = quality?.grade;
     return Pill(
       label: grade?.label ?? 'No data',

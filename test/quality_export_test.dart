@@ -20,6 +20,7 @@ import 'package:ir_net/utils/file_delivery.dart';
 import 'package:ir_net/utils/quality_export.dart';
 import 'package:ir_net/utils/quality_monitor.dart';
 import 'package:ir_net/utils/quality_report_pdf.dart';
+import 'package:ir_net/utils/time_utils.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -168,6 +169,82 @@ void main() {
       final pdf = await buildQualityReportPdf(report, fonts);
       expect(latin1.decode(pdf.sublist(0, 5)), '%PDF-');
       expect(ZipDecoder().decodeBytes(buildReportZip(report)).files, hasLength(6));
+      await quality.dispose();
+    });
+
+    // The same rule as on screen: no score from a handful of probes.
+    test('a server seen for a few seconds is listed without a score', () async {
+      final quality = await seeded();
+      final store = QualityStore(db);
+      final at = DateTime.now().subtract(const Duration(hours: 3));
+      await store.touchServer(
+          const ServerInfo(ip: '198.51.100.20', country: 'Finland', countryCode: 'FI', city: 'Helsinki'), at);
+      // Three probes, one lost: 33 % loss would be the worst score of the day.
+      final blip = QualityWindow(minuteStart(at), '198.51.100.20')
+        ..ticks = 3
+        ..seconds = 6;
+      blip.udp
+        ..addReply(60)
+        ..addLost()
+        ..addReply(62, previous: 60);
+      await store.saveWindows([blip]);
+
+      final report = (await quality.report())!;
+      final row = report.rows.last;
+      expect(row.info.city, 'Helsinki', reason: 'rows without a verdict come last');
+      expect(row.stats.score!.value, lessThan(report.scoredRows.last.stats.score!.value));
+      expect(report.scoredRows, isNot(contains(row)));
+
+      final findings = reportFindings(report).map((f) => f.text).toList();
+      expect(findings, contains(contains('worst: Istanbul, Turkey (score ')));
+      final summary = reportSummary(report);
+      expect(summary, contains('4. Helsinki, Finland (198.51.100.20): too little data for a score · ping 61 ms'));
+      expect(summary, contains(RegExp(r'Helsinki.*voice — · video — · 6s')));
+
+      final csv = const LineSplitter().convert(serversCsv(report));
+      final header = csv.first.replaceFirst('\uFEFF', '').split(',');
+      final cells = csv.firstWhere((line) => line.startsWith('"Helsinki, Finland"')).split(',');
+      String cell(String column) => cells[header.indexOf(column) + 1]; // the quoted name holds a comma
+      expect(cell('monitored_s'), '6');
+      expect(cell('score'), isEmpty);
+      expect(cell('grade'), isEmpty);
+      expect(cell('voice_mos'), isEmpty);
+      expect(cell('ping_ms'), '61.0', reason: 'the measurements themselves stay');
+      expect(cell('udp_sent'), '3');
+
+      final pdf = await buildQualityReportPdf(report, fonts);
+      expect(latin1.decode(pdf.sublist(0, 5)), '%PDF-');
+      await quality.dispose();
+    });
+
+    test('a period with only a few probes has no overall score', () async {
+      final monitor = QualityMonitor(
+        udp: ScriptedProber((i) => i == 1 ? null : 100),
+        http: ScriptedProber((i) => 120),
+      );
+      final quality = QualityBloc(monitor: monitor, database: () async => db, callTester: InstantCallTester());
+      await quality.initialize();
+      quality.onIpLookup(amsterdam);
+      for (var i = 0; i < 3; i++) {
+        await monitor.runTick();
+      }
+      final report = (await quality.report())!;
+      expect(report.total.score, isNotNull);
+      expect(report.total.verdict, isNull);
+
+      final findings = reportFindings(report).map((f) => f.text).toList();
+      expect(findings, [
+        'Too little was measured in this period for a score: a score takes 15 probes or a minute of monitoring.',
+      ]);
+      expect(report.worstPeriods(), isEmpty, reason: 'one lost probe of three is not a weak period');
+      final summary = reportSummary(report);
+      expect(summary, contains('Overall: too little data for a score (6s monitored)'));
+      expect(summary, isNot(contains('Calls: voice MOS')));
+      expect(summary, contains('1. Amsterdam, The Netherlands (172.233.41.190) [current]: too little data for a score'));
+
+      final pdf = await buildQualityReportPdf(report, fonts);
+      expect(latin1.decode(pdf.sublist(0, 5)), '%PDF-');
+      await keep('too-little-data.pdf', pdf);
       await quality.dispose();
     });
   });

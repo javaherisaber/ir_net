@@ -117,6 +117,10 @@ extension QualityStatsCalls on QualityStats {
       viaTcp: viaTcp,
     );
   }
+
+  /// [call] once there is enough evidence for a verdict; null while the
+  /// connection is still being measured.
+  CallQuality? callVerdict(CallKind kind) => conclusive ? call(kind) : null;
 }
 
 /// Video resolution a link can carry, from typical 1:1 call requirements

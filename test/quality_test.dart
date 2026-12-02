@@ -153,6 +153,82 @@ void main() {
     });
   });
 
+  // A grade from a handful of probes is decided by one lost or slow reply:
+  // until there is enough evidence the connection is "Measuring".
+  group('verdict', () {
+    /// [probes] UDP probes [interval] seconds apart, the first one lost.
+    QualityStats measured(int probes, {double interval = 2}) {
+      final s = QualityStats()
+        ..ticks = probes
+        ..seconds = probes * interval;
+      for (var i = 0; i < probes; i++) {
+        i == 0 ? s.udp.addLost() : s.udp.addReply(40, previous: i > 1 ? 40 : null);
+      }
+      return s;
+    }
+
+    test('waits for 15 probes: one early loss is not "Bad"', () {
+      final s = measured(3);
+      expect(s.score!.grade, QualityGrade.bad, reason: '1 of 3 lost is 33 % loss');
+      expect(s.conclusive, isFalse);
+      expect(s.verdict, isNull);
+      expect(s.evidence, closeTo(3 / 15, 1e-9));
+      expect(measured(14).verdict, isNull);
+
+      final enough = measured(15);
+      expect(enough.conclusive, isTrue);
+      expect(enough.evidence, 1);
+      expect(enough.verdict!.value, enough.score!.value);
+    });
+
+    test('a slow probe interval gets its verdict after a minute', () {
+      expect(measured(5, interval: 10).verdict, isNull, reason: '50 s');
+      final s = measured(6, interval: 10);
+      expect(s.udp.sent, lessThan(QualityStats.verdictProbes));
+      expect(s.verdict, isNotNull);
+    });
+
+    test('HTTPS alone (UDP not measured) counts its own probes', () {
+      final s = QualityStats()
+        ..ticks = 10
+        ..seconds = 20;
+      for (var i = 0; i < 5; i++) {
+        s.http.addReply(150);
+      }
+      expect(s.verdict, isNull, reason: '5 probes in 20 s');
+      expect(s.evidence, closeTo(1 / 3, 1e-9));
+    });
+
+    test('an outage is "Offline" only once it has lasted', () {
+      final s = QualityStats()
+        ..ticks = 4
+        ..downTicks = 4
+        ..seconds = 8;
+      for (var i = 0; i < 4; i++) {
+        s.udp.addLost();
+      }
+      expect(s.verdict, isNull);
+      for (var i = 0; i < 11; i++) {
+        s.udp.addLost();
+      }
+      expect(s.verdict!.grade, QualityGrade.down);
+    });
+
+    test('rows stored before durations existed count 2 s a tick', () {
+      final s = QualityStats()..ticks = 30;
+      for (var i = 0; i < 6; i++) {
+        s.http.addReply(150);
+      }
+      expect(s.monitoredSeconds, 60);
+      expect(s.verdict, isNotNull);
+    });
+
+    test('nothing measured is neither a verdict nor evidence', () {
+      expect(QualityStats().evidence, 0);
+      expect(QualityStats().verdict, isNull);
+    });
+  });
+
   group('QualityMonitor', () {
     late DateTime now;
     setUp(() => now = DateTime.utc(2026, 10, 26, 10, 0, 5));
@@ -212,6 +288,25 @@ void main() {
       expect(windows['b']!.udp.jitter, 10, reason: 'the 140→300 jump crosses servers');
       expect(m.recentStats(const Duration(minutes: 5)).udp.received, 2,
           reason: 'live stats cover the current server only');
+    });
+
+    test('a new server is measured from scratch before it gets a verdict', () async {
+      final m = monitor([for (var i = 0; i < 40; i++) 100], [150])..setServer('a');
+      for (var i = 0; i < 20; i++) {
+        await m.runTick();
+      }
+      expect(m.recentStats(const Duration(minutes: 2)).seconds, 40, reason: 'time monitored, for the evidence');
+      expect(m.recentStats(const Duration(minutes: 2)).verdict, isNotNull);
+
+      m.setServer('b');
+      for (var i = 0; i < 14; i++) {
+        await m.runTick();
+      }
+      final early = m.recentStats(const Duration(minutes: 2));
+      expect(early.score, isNotNull);
+      expect(early.verdict, isNull, reason: '14 probes on the new server');
+      await m.runTick();
+      expect(m.recentStats(const Duration(minutes: 2)).verdict, isNotNull);
     });
 
     test('minute boundaries split windows; old ones are evicted once persisted', () async {

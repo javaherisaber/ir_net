@@ -122,7 +122,11 @@ class QualityStore {
           lastTs: e.value.last!,
         ),
     ];
-    result.sort((a, b) => (b.stats.score?.value ?? -1).compareTo(a.stats.score?.value ?? -1));
+    // Rows with too little data for a verdict come last.
+    result.sort((a, b) {
+      final byVerdict = (b.stats.verdict?.value ?? -1).compareTo(a.stats.verdict?.value ?? -1);
+      return byVerdict != 0 ? byVerdict : (b.stats.score?.value ?? -1).compareTo(a.stats.score?.value ?? -1);
+    });
     return result;
   }
 

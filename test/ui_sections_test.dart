@@ -302,6 +302,59 @@ void main() {
     await tearDownBlocs(tester);
   });
 
+  testWidgets('A new connection shows "Measuring" until there are enough probes for a verdict', (tester) async {
+    await setUpBlocs(tester);
+    final monitor = bloc.quality.monitor;
+    await tester.runAsync(() async {
+      // The VPN just connected: a server never seen before, a few probes in.
+      bloc.quality.onIpLookup({
+        'query': '198.51.100.20',
+        'country': 'Finland',
+        'countryCode': 'FI',
+        'regionName': 'Uusimaa',
+        'city': 'Helsinki',
+        'isp': 'Example Oy',
+      });
+      await bloc.quality.setEnabled(true); // probes once right away
+      for (var i = 0; i < 3; i++) {
+        await monitor.runTick();
+      }
+      await bloc.quality.reload();
+    });
+    await pumpShell(tester, const Size(1500, 2000));
+    await tester.tap(find.text('Network quality').first);
+    await settle(tester);
+
+    expect(find.text('LIVE'), findsOneWidget);
+    expect(find.text('Helsinki, Finland'), findsWidgets);
+    expect(find.text('Measuring'), findsNWidgets(4), reason: 'the score, voice, video and the server\'s row');
+    expect(find.textContaining('Measuring this connection ('), findsOneWidget);
+    final live = bloc.quality.currentLive!;
+    expect(live.recent.score, isNotNull, reason: 'there is a score, but not enough behind it');
+    expect(live.verdict, isNull);
+    expect(
+      find.descendant(of: find.byType(QualityLiveCard), matching: find.text(live.recent.score!.grade.label)),
+      findsNothing,
+    );
+    await _shot(tester, 'quality_measuring');
+
+    await tester.runAsync(() async {
+      for (var i = 0; i < 12; i++) {
+        await monitor.runTick();
+      }
+    });
+    await settle(tester);
+    expect(find.text('Measuring'), findsNothing, reason: '15 probes: the verdict is in, the row follows');
+    expect(
+      find.descendant(
+          of: find.byType(QualityLiveCard), matching: find.text(bloc.quality.currentLive!.verdict!.grade.label)),
+      findsOneWidget,
+    );
+    await _shot(tester, 'quality_measured');
+
+    await tearDownBlocs(tester);
+  });
+
   testWidgets('Server comparison lists the five most recent servers', (tester) async {
     await setUpBlocs(tester);
     // Four more servers, measured for a minute 20–23 hours ago: older than

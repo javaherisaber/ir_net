@@ -29,12 +29,49 @@ Color _gradeSoft(QualityGrade? grade) => switch (grade) {
       null => AppColors.card2,
     };
 
+/// Shown in place of a grade while there are too few probes for a verdict.
+const measuringLabel = 'Measuring';
+
+/// A small ring that fills as the probes a verdict needs come in.
+class EvidenceRing extends StatelessWidget {
+  const EvidenceRing(this.evidence, {super.key, this.size = 9});
+
+  /// 0–1, see [QualityStats.evidence].
+  final double evidence;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: size,
+        height: size,
+        child: CircularProgressIndicator(
+          value: evidence.clamp(0.0, 1.0),
+          strokeWidth: size / 5.5,
+          color: AppColors.accent,
+          backgroundColor: AppColors.line2,
+        ),
+      );
+}
+
 class GradePill extends StatelessWidget {
-  const GradePill(this.score, {super.key});
+  const GradePill(this.score, {super.key, this.measuring});
   final QualityScore? score;
+
+  /// The evidence so far (0–1) while the connection is still being
+  /// measured: shown instead of a grade. Null otherwise.
+  final double? measuring;
 
   @override
   Widget build(BuildContext context) {
+    final evidence = measuring;
+    if (evidence != null) {
+      return Pill(
+        label: measuringLabel,
+        leading: EvidenceRing(evidence),
+        textColor: AppColors.accent,
+        background: AppColors.accentSoft,
+      );
+    }
     final grade = score?.grade;
     return Pill(
       label: grade?.label ?? 'No data',
@@ -168,7 +205,9 @@ class QualityLiveCard extends StatelessWidget {
 
   Widget _scoreAndMetrics(QualityLive live) {
     final s = live.recent;
-    final score = s.score;
+    // No verdict, and no good / bad dots, until enough probes are in.
+    final score = live.verdict;
+    Color rated(QualityMetric metric, double? v) => s.conclusive ? _metricColor(metric, v) : AppColors.text3;
     final scoreBlock = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -185,18 +224,18 @@ class QualityLiveCard extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 10),
-        GradePill(score),
+        GradePill(score, measuring: live.measuring ? s.evidence : null),
       ],
     );
     final via = s.udp.received > 0 ? 'UDP · avg' : (live.udpSkipped || s.udpBlocked ? 'HTTPS · avg' : 'UDP');
     final metrics = [
-      _MetricTile('Ping', formatMs(s.latency), _metricColor(QualityMetric.ping, s.latency), hint: via),
-      _MetricTile('Jitter', formatMs(s.jitter), _metricColor(QualityMetric.jitter, s.jitter), hint: via.split(' ').first),
-      _MetricTile('Loss', formatPercent(s.lossPercent), _metricColor(QualityMetric.loss, s.lossPercent),
+      _MetricTile('Ping', formatMs(s.latency), rated(QualityMetric.ping, s.latency), hint: via),
+      _MetricTile('Jitter', formatMs(s.jitter), rated(QualityMetric.jitter, s.jitter), hint: via.split(' ').first),
+      _MetricTile('Loss', formatPercent(s.lossPercent), rated(QualityMetric.loss, s.lossPercent),
           hint: '${s.primary.sent - s.primary.received} of ${s.primary.sent} lost'),
-      _MetricTile('Real delay', formatMs(s.http.avgRtt), _metricColor(QualityMetric.delay, s.http.avgRtt),
+      _MetricTile('Real delay', formatMs(s.http.avgRtt), rated(QualityMetric.delay, s.http.avgRtt),
           hint: 'HTTPS · avg'),
-      _MetricTile('Uptime', formatPercent(s.uptimePercent), _metricColor(QualityMetric.uptime, s.uptimePercent),
+      _MetricTile('Uptime', formatPercent(s.uptimePercent), rated(QualityMetric.uptime, s.uptimePercent),
           hint: 'Connectivity'),
     ];
     return LayoutBuilder(builder: (context, c) {
@@ -249,6 +288,9 @@ class QualityLiveCard extends StatelessWidget {
     final parts = <String>[
       'Last ${QualityLive.liveWindow.inMinutes} min',
       if (live.settling) 'Woke from sleep: waiting for the connection before counting',
+      if (live.measuring)
+        'Measuring this connection (${(live.recent.evidence * 100).round()}%): the verdict takes '
+            '${QualityStats.verdictProbes} probes or a minute',
       if (live.udpSkipped)
         'HTTPS every ${secs * 2}s (system proxy: UDP not measured)'
       else if (live.udpUnavailable != null)
@@ -538,12 +580,12 @@ class _QualityCompareCardState extends State<QualityCompareCard> {
     final s = r.stats;
     // Larger = better, so a descending sort puts the best server first.
     return switch (_sort) {
-      _SortColumn.score => (s.score?.value ?? -1).toDouble(),
+      _SortColumn.score => (s.verdict?.value ?? -1).toDouble(),
       _SortColumn.ping => -(s.latency ?? double.infinity),
       _SortColumn.jitter => -(s.jitter ?? double.infinity),
       _SortColumn.loss => -(s.lossPercent ?? double.infinity),
-      _SortColumn.voice => s.call(CallKind.voice)?.mos ?? -1,
-      _SortColumn.video => s.call(CallKind.video)?.mos ?? -1,
+      _SortColumn.voice => s.callVerdict(CallKind.voice)?.mos ?? -1,
+      _SortColumn.video => s.callVerdict(CallKind.video)?.mos ?? -1,
       _SortColumn.delay => -(s.http.avgRtt ?? double.infinity),
       _SortColumn.uptime => s.uptimePercent ?? -1,
       _SortColumn.time => s.ticks.toDouble(),
@@ -717,9 +759,14 @@ class _QualityCompareCardState extends State<QualityCompareCard> {
     );
   }
 
+  /// [r] has too few probes for a verdict and is still being probed.
+  bool _measuring(QualityDashboard data, ServerQuality r) =>
+      !r.stats.conclusive && data.isCurrent(r) && (bloc.quality.currentLive?.running ?? false);
+
   Widget _wideRow(QualityDashboard data, ServerQuality r) {
     final s = r.stats;
-    final score = s.score;
+    final score = s.verdict;
+    Color rated(QualityMetric metric, double? v) => s.conclusive ? _metricColor(metric, v) : AppColors.text3;
     Widget num(String text, double width, {Color? dot}) => SizedBox(
           width: width,
           child: Row(
@@ -751,15 +798,21 @@ class _QualityCompareCardState extends State<QualityCompareCard> {
                       textAlign: TextAlign.right, style: AppText.ui(16, FontWeight.w700, AppColors.text)),
                 ),
                 const SizedBox(width: 8),
-                SizedBox(width: 78, child: Align(alignment: Alignment.centerLeft, child: _GradeChip(score))),
+                SizedBox(
+                  width: 78,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: _GradeChip(score, measuring: _measuring(data, r) ? s.evidence : null),
+                  ),
+                ),
               ],
             ),
           ),
-          num(formatMs(s.latency), 70, dot: _metricColor(QualityMetric.ping, s.latency)),
+          num(formatMs(s.latency), 70, dot: rated(QualityMetric.ping, s.latency)),
           num(formatMs(s.jitter), 62),
-          num(formatPercent(s.lossPercent), 62, dot: _metricColor(QualityMetric.loss, s.lossPercent)),
-          _mosCell(s.call(CallKind.voice), 58),
-          _mosCell(s.call(CallKind.video), 58),
+          num(formatPercent(s.lossPercent), 62, dot: rated(QualityMetric.loss, s.lossPercent)),
+          _mosCell(s.callVerdict(CallKind.voice), 58),
+          _mosCell(s.callVerdict(CallKind.video), 58),
           num(formatMs(s.http.avgRtt), 80),
           num(formatPercent(s.uptimePercent), 66),
           num(formatDuration(r.monitored), 76),
@@ -791,10 +844,10 @@ class _QualityCompareCardState extends State<QualityCompareCard> {
             children: [
               Expanded(child: _serverCell(data, r)),
               const SizedBox(width: 8),
-              Text(s.score == null ? '--' : '${s.score!.value}',
+              Text(s.verdict == null ? '--' : '${s.verdict!.value}',
                   style: AppText.ui(18, FontWeight.w700, AppColors.text)),
               const SizedBox(width: 7),
-              _GradeChip(s.score),
+              _GradeChip(s.verdict, measuring: _measuring(data, r) ? s.evidence : null),
             ],
           ),
           const SizedBox(height: 8),
@@ -807,8 +860,8 @@ class _QualityCompareCardState extends State<QualityCompareCard> {
                 _kv('Ping', formatMs(s.latency)),
                 _kv('Jitter', formatMs(s.jitter)),
                 _kv('Loss', formatPercent(s.lossPercent)),
-                _kv('Voice', formatMos(s.call(CallKind.voice)?.mos)),
-                _kv('Video', formatMos(s.call(CallKind.video)?.mos)),
+                _kv('Voice', formatMos(s.callVerdict(CallKind.voice)?.mos)),
+                _kv('Video', formatMos(s.callVerdict(CallKind.video)?.mos)),
                 _kv('Real delay', formatMs(s.http.avgRtt)),
                 _kv('Uptime', formatPercent(s.uptimePercent)),
               ],
@@ -870,21 +923,35 @@ class _QualityCompareCardState extends State<QualityCompareCard> {
 }
 
 class _GradeChip extends StatelessWidget {
-  const _GradeChip(this.score);
+  const _GradeChip(this.score, {this.measuring});
   final QualityScore? score;
+
+  /// The evidence so far (0–1) while this row is still being measured.
+  final double? measuring;
 
   @override
   Widget build(BuildContext context) {
     final grade = score?.grade;
+    final evidence = measuring;
+    final color = evidence == null ? gradeColor(grade) : AppColors.accent;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(color: _gradeSoft(grade), borderRadius: BorderRadius.circular(6)),
+      padding: EdgeInsets.symmetric(horizontal: evidence == null ? 7 : 5, vertical: 3),
+      decoration: BoxDecoration(
+        color: evidence == null ? _gradeSoft(grade) : AppColors.accentSoft,
+        borderRadius: BorderRadius.circular(6),
+      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          StatusDot(gradeColor(grade), size: 5),
-          const SizedBox(width: 5),
-          Text(grade?.label ?? '—', style: AppText.ui(10, FontWeight.w600, gradeColor(grade))),
+          if (evidence == null) StatusDot(color, size: 5) else EvidenceRing(evidence, size: 7),
+          SizedBox(width: evidence == null ? 5 : 4),
+          Flexible(
+            child: Text(evidence == null ? (grade?.label ?? '—') : measuringLabel,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.fade,
+                style: AppText.ui(10, FontWeight.w600, color)),
+          ),
         ],
       ),
     );
@@ -1113,7 +1180,8 @@ class QualitySummaryCard extends StatelessWidget {
       builder: (context, snapshot) {
         final live = snapshot.data;
         final s = live?.recent;
-        final score = s?.score;
+        final score = live?.verdict;
+        final measuring = live?.measuring ?? false;
         return AppCard(
           onTap: onTap,
           child: Column(
@@ -1125,7 +1193,7 @@ class QualitySummaryCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   Text('Network quality', style: AppText.ui(13, FontWeight.w500, AppColors.text2)),
                   const Spacer(),
-                  GradePill(score),
+                  GradePill(score, measuring: measuring ? s?.evidence : null),
                 ],
               ),
               const SizedBox(height: 14),
@@ -1143,8 +1211,10 @@ class QualitySummaryCard extends StatelessWidget {
               Text(
                 live == null || !live.running
                     ? 'Monitoring paused'
-                    : 'Ping ${formatMs(s?.latency)} · loss ${formatPercent(s?.lossPercent)} · '
-                        'calls ${formatMos(s?.call(CallKind.voice)?.mos)} MOS',
+                    : measuring
+                        ? 'Ping ${formatMs(s?.latency)} · measuring this connection'
+                        : 'Ping ${formatMs(s?.latency)} · loss ${formatPercent(s?.lossPercent)} · '
+                            'calls ${formatMos(s?.callVerdict(CallKind.voice)?.mos)} MOS',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: AppText.ui(11, FontWeight.w400, AppColors.text3),

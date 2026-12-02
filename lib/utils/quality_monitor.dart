@@ -86,7 +86,7 @@ class QualityMonitor {
   int _epoch = 0;
 
   final _samples = <ProbeSample>[];
-  final _ticks = <({DateTime time, String server, bool down})>[];
+  final _ticks = <({DateTime time, String server, bool down, double seconds})>[];
   final _windows = <String, QualityWindow>{};
   final _changes = StreamController<void>.broadcast();
 
@@ -279,7 +279,7 @@ class QualityMonitor {
     if (t.udpSent) _record(window, ProbeKind.udp, t.sentAt, t.server, t.udpRtt);
     if (t.httpProbed) _record(window, ProbeKind.http, t.sentAt, t.server, t.httpRtt);
     if (t.down) window.downTicks++;
-    _ticks.add((time: t.sentAt, server: t.server, down: t.down));
+    _ticks.add((time: t.sentAt, server: t.server, down: t.down, seconds: t.seconds));
   }
 
   /// (rtt, whether a probe actually went out).
@@ -359,6 +359,7 @@ class QualityMonitor {
     for (final t in _ticks) {
       if (t.time.isBefore(since) || t.server != target) continue;
       stats.ticks++;
+      stats.seconds += t.seconds;
       if (t.down) stats.downTicks++;
     }
     return stats;

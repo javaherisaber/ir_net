@@ -52,6 +52,12 @@ class QualityLive {
   /// Just woke from sleep: results are held until the connection is back.
   final bool settling;
 
+  /// Probing this connection, with too few results so far to grade it.
+  bool get measuring => running && !recent.conclusive;
+
+  /// The score to show: null until [recent] has enough probes for a verdict.
+  QualityScore? get verdict => recent.verdict;
+
   static const liveWindow = Duration(minutes: 2);
   static const chartWindow = Duration(minutes: 5);
 }
@@ -389,7 +395,8 @@ class QualityBloc {
 
   void _emitLive() {
     final since = DateTime.now().subtract(QualityLive.chartWindow);
-    _live.value = QualityLive(
+    final wasMeasuring = _live.valueOrNull?.measuring ?? false;
+    final live = QualityLive(
       supported: isSupported,
       running: monitor.isRunning,
       interval: monitor.interval,
@@ -404,6 +411,9 @@ class QualityBloc {
       udpUnavailable: monitor.udpUnavailable,
       settling: monitor.settling,
     );
+    _live.value = live;
+    // The verdict is in: the comparison row of this server shows it too.
+    if (wasMeasuring && !live.measuring && live.running && _dashboard.hasListener) reload();
   }
 
   Future<void> dispose() async {

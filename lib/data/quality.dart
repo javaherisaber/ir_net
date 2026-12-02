@@ -116,6 +116,27 @@ class QualityStats {
   double? get uptimePercent => ticks == 0 ? null : (ticks - downTicks) * 100 / ticks;
 
   QualityScore? get score => QualityScore.of(this);
+
+  /// What a verdict needs: this many probes of the scored series, or this
+  /// much monitoring when probes are further apart (a slow probe interval,
+  /// or HTTPS alone). With less, one lost or slow probe decides the grade.
+  static const verdictProbes = 15;
+  static const verdictSeconds = 60.0;
+
+  /// Time monitored. Rows written before durations were stored count 2 s
+  /// (the default interval) per tick.
+  double get monitoredSeconds => seconds > 0 ? seconds : ticks * 2.0;
+
+  /// How much of what a verdict needs has been measured, 0–1.
+  double get evidence =>
+      math.min(1.0, math.max(primary.sent / verdictProbes, monitoredSeconds / verdictSeconds));
+
+  /// Enough has been measured to grade the connection.
+  bool get conclusive => evidence >= 1;
+
+  /// The score once it is [conclusive]; null while still measuring (and
+  /// without data).
+  QualityScore? get verdict => conclusive ? score : null;
 }
 
 enum QualityGrade { excellent, good, fair, poor, bad, down }
@@ -412,8 +433,7 @@ class ServerQuality {
 
   /// Time actually monitored. Rows written before durations were stored
   /// count 2 s (the default interval) per tick.
-  Duration get monitored =>
-      Duration(seconds: (stats.seconds > 0 ? stats.seconds : stats.ticks * 2).round());
+  Duration get monitored => Duration(seconds: stats.monitoredSeconds.round());
 
   /// The row's only IP, or the subnet all its IPs share; null when they
   /// span several subnets (a city's servers).
