@@ -388,7 +388,7 @@ class LeakSummaryCard extends StatelessWidget {
                 children: [
                   const Icon(Icons.verified_user_outlined, size: 17, color: AppColors.good),
                   const SizedBox(width: 8),
-                  Text('Leak detection',
+                  Text('Site leaks',
                       style: AppText.ui(13, FontWeight.w500, AppColors.text2)),
                 ],
               ),

@@ -673,7 +673,7 @@ void main() {
     expect(page(), 0);
 
     // A section without a tab opens from its Home card; Back closes it.
-    await tester.tap(find.text('Leak detection').first);
+    await tester.tap(find.text('Site leaks').first);
     await frames();
     expect(find.byType(LeakSection), findsOneWidget);
     expect(await tester.binding.handlePopRoute(), isTrue);

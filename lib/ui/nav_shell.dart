@@ -44,7 +44,7 @@ Widget _kerioIcon(double size, Color color) => KerioIcon(size: size, color: colo
 const _navItems = <_NavItem>[
   _NavItem('Overview', Icons.grid_view_rounded),
   _NavItem('VPN', Icons.vpn_lock_outlined),
-  _NavItem('Leak detection', Icons.verified_user_outlined),
+  _NavItem('Site leaks', Icons.verified_user_outlined),
   _NavItem('Connection', Icons.public),
   _NavItem('Kerio control', null, custom: _kerioIcon),
   _NavItem('Speed test', Icons.speed),
@@ -370,7 +370,7 @@ class _MobileShellState extends State<_MobileShell> {
               onOpenVpn: () => _go(_mobileIndex('VPN')),
               onOpenQuality: () => _go(_mobileIndex('Quality')),
               onOpenLeaks: () =>
-                  _openSection('Leak detection', const LeakSection(compact: true), trailing: const _LeakOkPill()),
+                  _openSection('Site leaks', const LeakSection(compact: true), trailing: const _LeakOkPill()),
               onOpenUsage: () => _openSection('Data usage', const UsageSection(compact: true)),
               onOpenSpeed: () => _openSection('Speed test', const SpeedSection(compact: true)),
               onOpenBalance: () => _openSection('Kerio control', const BalanceSection(compact: true)),

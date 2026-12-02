@@ -89,7 +89,7 @@ class OverviewSection extends StatelessWidget {
   }
 }
 
-/// Leak detection.
+/// Site leaks.
 class LeakSection extends StatelessWidget {
   const LeakSection({super.key, this.compact = false});
   final bool compact;
