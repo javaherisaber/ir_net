@@ -1,3 +1,34 @@
+# 2.0.0
+- [windows][macOS][linux][android] add a V2Ray VPN: VLESS (incl. REALITY and XHTTP), VMess, Trojan and WireGuard configs and subscriptions, imported from the clipboard, a QR code, a WireGuard .conf or other clients' links, and shared as a QR code, link or .conf
+- [windows][macOS][linux][android] connect in Tunnel or Proxy mode (Tunnel by default on desktop, with no password after a one-time setup), plus a Service mode on desktop that only opens local HTTP and SOCKS5 proxies you can copy
+- [windows][macOS][linux][android] VPN kill switch, Auto per group (least-ping failover), fragment, "Iranian sites go direct", per-app split tunnelling, connect at launch and auto reconnect
+- [all] real-delay ping and "test all" for VPN configs, timed as a real round trip
+- [iOS] import and list VPN configs (connecting isn't supported yet)
+- [all] system notifications for VPN drops, expiring subscriptions and a low Kerio balance
+- [all] add a Connection shield that checks which public address UDP and HTTPS leave from, with an optional device location check, manual checks and a 24-hour history of exit countries
+- [all] rebuild the speed test on speedtest.net's servers (Cloudflare as fallback) through IRNet's proxy, with a server picker, speedometer, recent results and ping on the Home tile
+- [all] show a banner when a newer version is on GitHub, with a "Check for updates" switch in Settings
+- [all] show DNS servers and local interfaces on every platform, and the public IP and DNS on the "Connected from" tile
+- [all] redesign the connection details: click any row to copy its value
+- [all] rename "Leak detection" to "Site leaks" and say why a site failed, with its reply time
+- [all] rename "Kerio balance" to "Kerio control" with Kerio's shield icon
+- [all] network quality shows "Measuring" until it has enough probes for a verdict, and compares servers by subnet instead of every exit IP
+- [all] measure network quality through the VPN's proxy as one round trip per probe
+- [all] show My configs first on the VPN screen
+- [windows][macOS][linux] add "Stop on sleep" to disconnect the VPN and pause checks while the computer sleeps
+- [windows][macOS][linux] go back to Overview from every section, with mouse Back and Forward
+- [windows][macOS][linux] open the window tall enough for the whole Overview
+- [windows][macOS][linux] show VPN traffic (Xray and others) in the Apps breakdown of data usage
+- [macOS] the app is no longer sandboxed (needed by the VPN); settings and history move over on first launch
+- [macOS] post notifications as IRNet, bring the window to the front from the menu bar icon and hide the title bar
+- [android] keep Home, VPN and Quality in the bottom bar, swipe between tabs, and go back to Home on Back
+- [android] live IP notification with Disconnect and Exit, a dinosaur status icon when offline, and an "IRNet VPN" Quick Settings tile
+- [android] carry DNS and UDP through the VPN, and bring Samsung's cloned apps (Dual Messenger) into it
+- [android] log in to Kerio as soon as Wi-Fi connects, even in the background
+- [android] read data usage from the phone's own record and show each app's icon
+- [linux] fix the package not starting on systems missing its runtime libraries, and send native crashes to Sentry
+- [web] run in a browser, skipping native-only features
+
 # 1.6.0
 - [all] add a network quality monitor: ping, jitter, packet loss, real delay and uptime with a 0–100 score, kept per exit IP to compare VPN servers and locations
 - [all] estimate voice and video call quality and add an on-demand call test
