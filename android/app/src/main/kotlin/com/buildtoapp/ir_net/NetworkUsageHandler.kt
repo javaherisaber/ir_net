@@ -51,6 +51,12 @@ class NetworkUsageHandler(private val context: Context) : MethodChannel.MethodCa
                     }
                 }.start()
             }
+            // What the apps behind these uids are called now, for usage that
+            // was stored while a name wasn't known ("App 10436").
+            "appNames" -> {
+                val uids = call.argument<List<Number>>("uids").orEmpty()
+                result.success(uids.associate { it.toInt() to describe(it.toInt()).second })
+            }
             else -> result.notImplemented()
         }
     }

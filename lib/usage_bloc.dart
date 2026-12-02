@@ -99,6 +99,16 @@ class UsageBloc {
   final _pending = <UsageKey, (int, int)>{};
   final _timers = <Timer>[];
   bool _initialized = false;
+  bool _syncing = false;
+
+  /// Start of the OS's period in progress at the last [_syncHistory], until
+  /// when that sync holds, and the live tracking it was made for.
+  DateTime? _liveFrom;
+  DateTime? _historyValidUntil;
+  DateTime? _historyLiveSince;
+
+  /// How far back the OS's own record is read.
+  static const historyDays = 30;
 
   final _status = BehaviorSubject<UsageStatus>();
   final _view = BehaviorSubject<UsageSummary>();
@@ -149,6 +159,9 @@ class UsageBloc {
     }
     _timers
       ..add(Timer.periodic(const Duration(seconds: 15), (_) => flush()))
+      ..add(Timer.periodic(const Duration(seconds: 30), (_) {
+        if (_subscription != null) _syncHistory();
+      }))
       ..add(Timer.periodic(const Duration(seconds: 20), (_) {
         if (_view.hasListener) reload();
       }))
@@ -176,8 +189,9 @@ class UsageBloc {
       _setStatus(UsageCollectorState.needsSetup, setup: setup);
       return;
     }
-    await _importPast(collector);
-    _setStatus(UsageCollectorState.running, since: DateTime.now());
+    await _syncHistory(force: true);
+    // With the OS's own record there is no "since": it covers the past too.
+    _setStatus(UsageCollectorState.running, since: collector.keepsHistory ? null : DateTime.now());
     _subscription = collector.start().listen(
       record,
       onError: (Object e) {
@@ -187,17 +201,44 @@ class UsageBloc {
     );
   }
 
-  /// Brings in what the OS recorded before tracking started (Android keeps
-  /// weeks of per-app totals), once.
-  Future<void> _importPast(UsageCollector collector) async {
+  /// Where the OS keeps per-app totals itself (Android), makes the stored
+  /// usage match them: the last [historyDays] days the first time, afterwards
+  /// from where the previous sync left off. That covers the time IRNet was
+  /// closed, or paused in the background, which live tracking can't see.
+  ///
+  /// In between, live tracking carries the period in progress: the record is
+  /// read again when that period ends, when live tracking restarted, and
+  /// every few minutes ([UsageHistory.validUntil]), or when [force]d.
+  Future<void> _syncHistory({bool force = false}) async {
     final store = _store;
-    if (store == null || await AppSharedPreferences.usageImported) return;
+    final collector = _collector;
+    if (store == null || collector == null || !collector.keepsHistory || _syncing) return;
+    final now = DateTime.now();
+    final validUntil = _historyValidUntil;
+    if (!force && validUntil != null && now.isBefore(validUntil) && collector.liveSince == _historyLiveSince) return;
+    _syncing = true;
     try {
-      final past = await collector.pastUsage(until: DateTime.now());
-      await store.addPast(past);
-      await AppSharedPreferences.setUsageImported(true);
+      final liveSince = collector.liveSince;
+      final oldest = DateTime(now.year, now.month, now.day - (historyDays - 1));
+      final saved = await AppSharedPreferences.usageHistoryFrom;
+      var from = saved == null ? oldest : DateTime.fromMillisecondsSinceEpoch(saved);
+      // Longer ago than the OS remembers, or a clock that was set back.
+      if (from.isBefore(oldest) || from.isAfter(now)) from = oldest;
+      final history = await collector.history(from: from, until: now);
+      await flush();
+      // The first time, what earlier versions stored (a one-off import and
+      // only the traffic seen while IRNet was open) makes way too.
+      await store.applyHistory(history, reset: saved == null);
+      // Older usage of apps that only now have a name joins it.
+      if (force) await store.renameApps(await collector.betterNames(await store.appNames()));
+      _liveFrom = history.liveFrom;
+      _historyValidUntil = history.validUntil ?? now;
+      _historyLiveSince = liveSince;
+      await AppSharedPreferences.setUsageHistoryFrom(history.resumeFrom.millisecondsSinceEpoch);
     } catch (e) {
-      debugPrint('Importing past usage failed: $e');
+      debugPrint('Reading the system\'s usage history failed: $e');
+    } finally {
+      _syncing = false;
     }
   }
 
@@ -291,6 +332,10 @@ class UsageBloc {
     _pending.clear();
     _enricher?.clear();
     await _store?.clear();
+    // Don't bring the cleared days back from the OS's record: only the
+    // period in progress follows it again.
+    final liveFrom = _liveFrom;
+    if (liveFrom != null) await AppSharedPreferences.setUsageHistoryFrom(liveFrom.millisecondsSinceEpoch);
     await reload();
   }
 

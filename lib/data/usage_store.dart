@@ -59,19 +59,178 @@ class UsageStore {
     await batch.commit(noResult: true);
   }
 
-  /// Per-app totals from before tracking started (no destinations).
-  Future<void> addPast(List<PastAppUsage> past) async {
-    if (past.isEmpty) return;
-    final batch = db.batch();
-    for (final p in past) {
-      final args = [p.start.millisecondsSinceEpoch ~/ 1000, p.app, DomainKeys.unknown, '', InterfaceKind.other.index];
+  /// Makes the stored usage from `history.from` on match the OS's own record
+  /// (per-app totals, no destinations).
+  ///
+  /// Finished periods are replaced by the OS's totals, whatever was seen
+  /// live. In the period still in progress the minutes seen live stay and
+  /// the rest of the OS's total, from while IRNet wasn't looking, is spread
+  /// over the time before live tracking (re)started. [reset] drops those
+  /// minutes too.
+  ///
+  /// The OS only has totals per period. So that the 10 and 60 minute views
+  /// show the phone's usage right after the app opens, the period in progress
+  /// and the one before it are stored in [recentSlices] (an even spread over
+  /// time, as the OS itself does for part of a period); older ones per hour.
+  Future<void> applyHistory(UsageHistory history, {bool reset = false}) async {
+    int seconds(DateTime t) => t.millisecondsSinceEpoch ~/ 1000;
+    final from = seconds(history.from);
+    final liveFrom = seconds(history.liveFrom);
+    final live = history.usage.where((p) => seconds(p.start) >= liveFrom);
+    final period = live.isEmpty ? 7200 : seconds(live.first.end) - liveFrom;
+    final recentFrom = liveFrom - period;
+    await db.transaction((txn) async {
+      await _coarsen(txn, before: recentFrom);
+      await txn.rawDelete('DELETE FROM usage_hour WHERE ts >= ?', [from]);
+      if (reset) {
+        await txn.rawDelete('DELETE FROM usage_minute WHERE ts >= ?', [from]);
+      } else {
+        await txn.rawDelete('DELETE FROM usage_minute WHERE ts >= ? AND ts < ?', [from, liveFrom]);
+      }
+      final seen = {
+        for (final r in await txn.rawQuery(
+            'SELECT app, SUM(rx) AS rx, SUM(tx) AS tx FROM usage_minute WHERE ts >= ? GROUP BY app', [liveFrom]))
+          r['app'] as String: ((r['rx'] as num?)?.toInt() ?? 0, (r['tx'] as num?)?.toInt() ?? 0),
+      };
+      final batch = txn.batch();
+      void put(int ts, String app, int rx, int tx) {
+        if (rx <= 0 && tx <= 0) return;
+        final args = [ts, app, DomainKeys.unknown, '', InterfaceKind.other.index];
+        // Two apps can share a name: add up.
+        batch.rawInsert(
+            'INSERT OR IGNORE INTO usage_hour (ts, app, domain, country, iface, rx, tx) VALUES (?, ?, ?, ?, ?, 0, 0)',
+            args);
+        batch.rawUpdate(
+            'UPDATE usage_hour SET rx = rx + ?, tx = tx + ? '
+            'WHERE ts = ? AND app = ? AND domain = ? AND country = ? AND iface = ?',
+            [rx, tx, ...args]);
+      }
+
+      /// [rx] / [tx] over [slices], each getting its share of the time.
+      void spread(List<(int, int)> slices, String app, int rx, int tx) {
+        final total = slices.fold<int>(0, (s, e) => s + e.$2);
+        if (total <= 0) return put(slices.first.$1, app, rx, tx);
+        var time = 0, rxDone = 0, txDone = 0;
+        for (final (ts, length) in slices) {
+          time += length;
+          final rxUpTo = rx * time ~/ total, txUpTo = tx * time ~/ total;
+          put(ts, app, rxUpTo - rxDone, txUpTo - txDone);
+          rxDone = rxUpTo;
+          txDone = txUpTo;
+        }
+      }
+
+      List<(int, int)> hours(int start, int end) => [
+            for (var t = start; t < end; t += 3600) (t, t + 3600 > end ? end - t : 3600),
+          ];
+
+      final unseenUntil = seconds(history.unseenUntil) ~/ 60 * 60;
+      final slicesOf = <(int, int), List<(int, int)>>{};
+      for (final p in history.usage) {
+        final start = seconds(p.start);
+        final end = seconds(p.end);
+        if (start >= liveFrom) {
+          final live = seen.remove(p.app) ?? (0, 0);
+          final until = unseenUntil.clamp(start, end);
+          spread(slicesOf[(start, until)] ??= recentSlices(start, until), p.app,
+              p.rx > live.$1 ? p.rx - live.$1 : 0, p.tx > live.$2 ? p.tx - live.$2 : 0);
+        } else if (start >= recentFrom) {
+          spread(slicesOf[(start, end)] ??= recentSlices(start, end), p.app, p.rx, p.tx);
+        } else if (end - start <= 2 * 3600) {
+          // A stats bucket: per hour, so hourly charts have shape.
+          spread(slicesOf[(start, end)] ??= hours(start, end), p.app, p.rx, p.tx);
+        } else {
+          put(start, p.app, p.rx, p.tx);
+        }
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  /// Every app name usage is stored under.
+  Future<Set<String>> appNames() async => {
+        for (final table in const ['usage_minute', 'usage_hour'])
+          for (final r in await db.rawQuery('SELECT DISTINCT app FROM $table')) r['app'] as String,
+      };
+
+  /// Moves stored usage from one app name to another ([names]: old → new),
+  /// adding it to what the new name already holds.
+  Future<void> renameApps(Map<String, String> names) async {
+    final renames = {
+      for (final e in names.entries)
+        if (e.key != e.value) e.key: e.value,
+    };
+    if (renames.isEmpty) return;
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final (table, key) in const [
+        ('usage_minute', ['ts', 'ip', 'iface']),
+        ('usage_hour', ['ts', 'domain', 'country', 'iface']),
+      ]) {
+        final where = key.map((c) => '$c = ?').join(' AND ');
+        for (final e in renames.entries) {
+          for (final r in await txn.rawQuery('SELECT * FROM $table WHERE app = ?', [e.key])) {
+            final args = [e.value, for (final c in key) r[c]];
+            batch.rawInsert(
+                'INSERT OR IGNORE INTO $table (app, ${key.join(', ')}, rx, tx) '
+                'VALUES (?, ${List.filled(key.length, '?').join(', ')}, 0, 0)',
+                args);
+            batch.rawUpdate('UPDATE $table SET rx = rx + ?, tx = tx + ? WHERE app = ? AND $where',
+                [r['rx'], r['tx'], ...args]);
+          }
+          batch.rawDelete('DELETE FROM $table WHERE app = ?', [e.key]);
+        }
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  /// `[start, end)` as (start, length) slices that get finer towards [end]:
+  /// minutes for its last 10 minutes, 2 minutes for its last hour (the bins
+  /// of the 10 and 60 minute views), 10 minutes before that.
+  static List<(int, int)> recentSlices(int start, int end) {
+    if (end <= start) return [(start, 0)];
+    final slices = <(int, int)>[];
+    var t = end;
+    void tier(int step, int span) {
+      final stop = end - span < start ? start : end - span;
+      while (t - step >= stop) {
+        t -= step;
+        slices.add((t, step));
+      }
+    }
+
+    tier(60, 600);
+    tier(120, 3600);
+    tier(600, end - start);
+    if (t > start) slices.add((start, t - start));
+    return slices.reversed.toList();
+  }
+
+  /// Merges the [recentSlices] before [before] into their hours.
+  ///
+  /// Only the last day and a half is looked at: older rows that don't start
+  /// on a UTC hour are daily totals at local midnight (in a time zone like
+  /// Tehran's, UTC+3:30), which must stay where they are.
+  Future<void> _coarsen(Transaction txn, {required int before}) async {
+    final after = before - 40 * 3600;
+    final rows = await txn.rawQuery(
+      'SELECT (ts / 3600) * 3600 AS h, app, domain, country, iface, SUM(rx) AS rx, SUM(tx) AS tx '
+      'FROM usage_hour WHERE ts >= ? AND ts < ? AND ts % 3600 != 0 GROUP BY h, app, domain, country, iface',
+      [after, before],
+    );
+    if (rows.isEmpty) return;
+    final batch = txn.batch();
+    batch.rawDelete('DELETE FROM usage_hour WHERE ts >= ? AND ts < ? AND ts % 3600 != 0', [after, before]);
+    for (final r in rows) {
+      final args = [r['h'], r['app'], r['domain'], r['country'], r['iface']];
       batch.rawInsert(
           'INSERT OR IGNORE INTO usage_hour (ts, app, domain, country, iface, rx, tx) VALUES (?, ?, ?, ?, ?, 0, 0)',
           args);
       batch.rawUpdate(
           'UPDATE usage_hour SET rx = rx + ?, tx = tx + ? '
           'WHERE ts = ? AND app = ? AND domain = ? AND country = ? AND iface = ?',
-          [p.rx, p.tx, ...args]);
+          [r['rx'], r['tx'], ...args]);
     }
     await batch.commit(noResult: true);
   }

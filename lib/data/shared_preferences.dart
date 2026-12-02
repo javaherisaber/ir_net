@@ -157,13 +157,14 @@ class AppSharedPreferences {
     (await _preference).setBool(_keyUsageLookups, value);
   }
 
-  /// Whether past per-app usage the OS kept has been imported (once).
-  static Future<bool> get usageImported async {
-    return (await _preference).getBool(_keyUsageImported) ?? false;
+  /// Up to where the stored usage already matches the OS's own per-app
+  /// record (milliseconds since epoch); null before the first sync.
+  static Future<int?> get usageHistoryFrom async {
+    return (await _preference).getInt(_keyUsageHistoryFrom);
   }
 
-  static Future<void> setUsageImported(bool value) async {
-    (await _preference).setBool(_keyUsageImported, value);
+  static Future<void> setUsageHistoryFrom(int value) async {
+    (await _preference).setInt(_keyUsageHistoryFrom, value);
   }
 
   /// Forgets the cached instance so tests can start from fresh mock values.
@@ -193,5 +194,5 @@ class AppSharedPreferences {
   static const _keyQualityInterval = 'qualityInterval';
   static const _keyUsageTracking = 'usageTracking';
   static const _keyUsageLookups = 'usageLookups';
-  static const _keyUsageImported = 'usageImported';
+  static const _keyUsageHistoryFrom = 'usageHistoryFrom';
 }

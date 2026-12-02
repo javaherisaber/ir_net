@@ -22,14 +22,45 @@ class UsageSetup {
   final String? actionLabel;
 }
 
-/// Traffic of one app in one period (an hour or a day), as recorded by the
-/// OS before tracking started.
+/// Traffic of one app over `[start, end)` (a stats bucket or a day), as the
+/// OS itself recorded it.
 class PastAppUsage {
-  const PastAppUsage(this.start, this.app, this.rx, this.tx);
+  const PastAppUsage(this.start, this.end, this.app, this.rx, this.tx);
   final DateTime start;
+  final DateTime end;
   final String app;
   final int rx;
   final int tx;
+}
+
+/// The OS's own record of per-app traffic from [from] on, in consecutive
+/// periods.
+class UsageHistory {
+  const UsageHistory({
+    required this.from,
+    required this.liveFrom,
+    required this.resumeFrom,
+    required this.usage,
+    DateTime? unseenUntil,
+    this.validUntil,
+  }) : unseenUntil = unseenUntil ?? liveFrom;
+
+  final DateTime from;
+
+  /// Start of the period still in progress: its totals keep growing.
+  final DateTime liveFrom;
+
+  /// Where to ask from next time; everything before it is final.
+  final DateTime resumeFrom;
+
+  /// When live tracking last (re)started. What the period in progress holds
+  /// beyond the traffic seen live was used before this moment.
+  final DateTime unseenUntil;
+
+  /// Until when the stored usage can go on from this record with what is
+  /// seen live; afterwards it should be read again. Null: any time.
+  final DateTime? validUntil;
+  final List<PastAppUsage> usage;
 }
 
 /// A source of per-app, per-destination traffic deltas.
@@ -46,8 +77,22 @@ abstract class UsageCollector {
   /// Opens whatever lets the user complete [checkSetup].
   Future<void> requestSetup() async {}
 
-  /// Per-app usage the OS kept from before tracking started.
-  Future<List<PastAppUsage>> pastUsage({required DateTime until, int days = 30}) async => const [];
+  /// Whether the OS keeps per-app totals of its own ([history]), also while
+  /// IRNet isn't running. The stored usage then follows that record, instead
+  /// of only what was seen while the app was open.
+  bool get keepsHistory => false;
+
+  /// What the OS recorded over `[from, until)`.
+  Future<UsageHistory> history({required DateTime from, required DateTime until}) =>
+      throw UnsupportedError('$source keeps no history');
+
+  /// Since when [start]'s deltas run without a break (they restart after the
+  /// OS paused the app); null before the first sample.
+  DateTime? get liveSince => null;
+
+  /// Which of the app names usage is [stored] under have a better one by
+  /// now: the stored name → the name to move that usage to.
+  Future<Map<String, String>> betterNames(Set<String> stored) async => const {};
 
   /// Emits the traffic seen since the previous emission. The stream reports
   /// an error and closes when the collector cannot run.
@@ -664,9 +709,12 @@ class SsCollector extends UsageCollector {
 class AndroidAppUsage {
   const AndroidAppUsage({required this.uid, required this.name, required this.rx, required this.tx, this.package});
 
+  /// What an app is called while Android doesn't tell its name.
+  static String placeholder(int uid) => 'App $uid';
+
   factory AndroidAppUsage.fromMap(Map<Object?, Object?> map) => AndroidAppUsage(
         uid: (map['uid'] as num).toInt(),
-        name: (map['name'] as String?) ?? 'App ${map['uid']}',
+        name: (map['name'] as String?) ?? placeholder((map['uid'] as num).toInt()),
         package: map['package'] as String?,
         rx: (map['rx'] as num?)?.toInt() ?? 0,
         tx: (map['tx'] as num?)?.toInt() ?? 0,
@@ -697,10 +745,18 @@ class AndroidUsageCollector extends UsageCollector {
   /// Android keeps per-app counters in 2-hour buckets; querying from a bucket
   /// boundary keeps successive totals comparable.
   static const _bucket = Duration(hours: 2);
+  static const _settle = Duration(minutes: 5);
+
+  /// How often the bucket in progress is checked against the live deltas.
+  static const _refresh = Duration(minutes: 10);
 
   StreamController<List<FlowDelta>>? _controller;
   Timer? _timer;
   DateTime? _anchor;
+  DateTime? _polledAt;
+
+  /// When the live deltas last started from a fresh baseline.
+  DateTime? _baselineAt;
   Map<int, AndroidAppUsage>? _previous;
 
   @override
@@ -723,49 +779,91 @@ class AndroidUsageCollector extends UsageCollector {
   @override
   Future<void> requestSetup() => _channel.invokeMethod<void>('openUsageAccessSettings');
 
-  /// Per-app totals over `[from, to)`.
+  /// Android's "Shell" (com.android.shell): what adb commands run as. Its
+  /// traffic is development work over USB or the local Wi-Fi (installs,
+  /// screenshots, screen mirroring), not internet usage.
+  static const shellUid = 2000;
+
+  /// Per-app totals over `[from, to)`, without [shellUid].
   Future<List<AndroidAppUsage>> totals(DateTime from, DateTime to) async {
     final rows = await _channel.invokeListMethod<Map<Object?, Object?>>('querySummary', {
           'start': from.millisecondsSinceEpoch,
           'end': to.millisecondsSinceEpoch,
         }) ??
         const [];
-    return rows.map(AndroidAppUsage.fromMap).toList();
+    return [
+      for (final r in rows.map(AndroidAppUsage.fromMap))
+        if (r.uid != shellUid) r,
+    ];
   }
 
-  /// The last two days come at the OS's own 2-hour resolution (split evenly
-  /// into hours) so today's and yesterday's charts have shape; older days are
-  /// daily totals.
   @override
-  Future<List<PastAppUsage>> pastUsage({required DateTime until, int days = 30}) async {
-    final result = <PastAppUsage>[];
-    void add(DateTime start, List<AndroidAppUsage> rows, {double share = 1}) {
-      for (final r in rows) {
-        final rx = (r.rx * share).round(), tx = (r.tx * share).round();
-        if (rx > 0 || tx > 0) result.add(PastAppUsage(start, r.name, rx, tx));
+  bool get keepsHistory => true;
+
+  @override
+  DateTime? get liveSince => _baselineAt;
+
+  static final _placeholder = RegExp(r'^App (\d+)$');
+
+  /// Apps Android didn't name before (IRNet couldn't see the ones without a
+  /// launcher icon) were stored as "App 10436".
+  @override
+  Future<Map<String, String>> betterNames(Set<String> stored) async {
+    final uids = [
+      for (final name in stored)
+        if (_placeholder.firstMatch(name) case final match?) int.parse(match.group(1)!),
+    ];
+    if (uids.isEmpty) return const {};
+    final names = await _channel.invokeMapMethod<int, String>('appNames', {'uids': uids}) ?? const {};
+    return {
+      for (final e in names.entries)
+        if (e.value != AndroidAppUsage.placeholder(e.key)) AndroidAppUsage.placeholder(e.key): e.value,
+    };
+  }
+
+  static DateTime _bucketStart(DateTime t) {
+    final ms = t.millisecondsSinceEpoch;
+    return DateTime.fromMillisecondsSinceEpoch(ms - ms % _bucket.inMilliseconds);
+  }
+
+  /// The last two days come at the OS's own 2-hour resolution, so today's
+  /// and yesterday's charts have shape; older days are daily totals (far
+  /// fewer queries). The bucket in progress holds everything so far.
+  @override
+  Future<UsageHistory> history({required DateTime from, required DateTime until}) async {
+    final usage = <PastAppUsage>[];
+    Future<void> add(DateTime start, DateTime end, {DateTime? queryEnd}) async {
+      for (final r in await totals(start, queryEnd ?? end)) {
+        if (r.rx > 0 || r.tx > 0) usage.add(PastAppUsage(start, end, r.name, r.rx, r.tx));
       }
     }
 
-    final ms = until.millisecondsSinceEpoch;
-    final recentFrom = DateTime.fromMillisecondsSinceEpoch(
-        ms - ms % _bucket.inMilliseconds - const Duration(hours: 46).inMilliseconds);
-    final first = DateTime(until.year, until.month, until.day - (days - 1));
-    for (var day = first; day.isBefore(recentFrom); day = DateTime(day.year, day.month, day.day + 1)) {
-      final next = DateTime(day.year, day.month, day.day + 1);
-      add(day, await totals(day, next.isAfter(recentFrom) ? recentFrom : next));
+    final open = _bucketStart(until);
+    final recentFrom = open.subtract(const Duration(hours: 46));
+    var t = from;
+    while (t.isBefore(recentFrom)) {
+      final midnight = DateTime(t.year, t.month, t.day + 1);
+      final end = midnight.isAfter(recentFrom) ? recentFrom : midnight;
+      await add(t, end);
+      t = end;
     }
-    for (var t = recentFrom; t.isBefore(until); t = t.add(_bucket)) {
-      final end = t.add(_bucket);
-      if (end.isAfter(until)) {
-        // The bucket in progress: everything so far, at its start.
-        add(t, await totals(t, until));
-      } else {
-        final rows = await totals(t, end);
-        add(t, rows, share: 0.5);
-        add(t.add(const Duration(hours: 1)), rows, share: 0.5);
-      }
+    final first = t = _bucketStart(t);
+    for (; !t.isAfter(open); t = t.add(_bucket)) {
+      await add(t, t.add(_bucket), queryEnd: t == open ? until : null);
     }
-    return result;
+    // A bucket still gets its last bytes on the OS's first poll after it
+    // ends: read it again for a few minutes, then it is final.
+    final settling = until.difference(open) < _settle;
+    final next = settling ? open.add(_settle) : open.add(_bucket);
+    final refresh = until.add(_refresh);
+    return UsageHistory(
+      from: from.isBefore(first) ? from : first,
+      liveFrom: open,
+      resumeFrom: settling ? open.subtract(_bucket) : open,
+      unseenUntil: _baselineAt ?? until,
+      validUntil: next.isBefore(refresh) ? next : refresh,
+      usage: usage,
+    );
   }
 
   @override
@@ -774,6 +872,8 @@ class AndroidUsageCollector extends UsageCollector {
     final ms = now.millisecondsSinceEpoch;
     _anchor = DateTime.fromMillisecondsSinceEpoch(ms - ms % _bucket.inMilliseconds);
     _previous = null;
+    _polledAt = null;
+    _baselineAt = null;
     final controller = _controller = StreamController<List<FlowDelta>>();
     _poll();
     _timer = Timer.periodic(interval, (_) => _poll());
@@ -786,10 +886,18 @@ class AndroidUsageCollector extends UsageCollector {
     if (controller == null || anchor == null) return;
     try {
       // The open-ended bucket is counted in full, so ask a little past now.
-      final current = {for (final r in await totals(anchor, _clock().add(_bucket))) r.uid: r};
+      final now = _clock();
+      final current = {for (final r in await totals(anchor, now.add(_bucket))) r.uid: r};
       final previous = _previous;
+      // Android pauses the app's timers in the background: what happened
+      // meanwhile isn't this minute's traffic. [history] fills that in.
+      final paused = _polledAt != null && now.difference(_polledAt!) > interval * 3;
       _previous = current;
-      if (previous == null) return; // baseline
+      _polledAt = now;
+      if (previous == null || paused) {
+        _baselineAt = now;
+        return;
+      }
       final deltas = <FlowDelta>[];
       for (final r in current.values) {
         final before = previous[r.uid];
