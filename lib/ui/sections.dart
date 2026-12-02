@@ -53,8 +53,6 @@ class OverviewSection extends StatelessWidget {
           VpnSummaryCard(onTap: onOpenVpn, compact: compact),
           SizedBox(height: gap),
         ],
-        ShieldSummaryCard(onTap: onOpenConnection),
-        SizedBox(height: gap),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

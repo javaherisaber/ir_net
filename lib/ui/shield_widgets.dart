@@ -7,29 +7,41 @@ import '../shield/shield_report.dart';
 import 'components.dart';
 import 'theme.dart';
 
-class ShieldSummaryCard extends StatelessWidget {
-  const ShieldSummaryCard({super.key, this.onTap});
-  final VoidCallback? onTap;
+/// The Connection shield's state in one line, at the foot of the Home
+/// connection card (which opens Connection, where the shield's card is).
+class ShieldStatusLine extends StatelessWidget {
+  const ShieldStatusLine({super.key, this.monitor, this.trailing});
+  final ShieldMonitor? monitor;
+
+  /// Shown at the end of the line ("Details ›" on phones).
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
-    final shield = bloc.shield;
+    final shield = monitor ?? bloc.shield;
     return ListenableBuilder(
-        listenable: shield,
-        builder: (_, __) => AppCard(
-              onTap: onTap,
-              child: Row(children: [
-                const IconTile(icon: Icons.shield_outlined),
-                const SizedBox(width: 14),
-                Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Connection shield', style: AppText.ui(16, FontWeight.w600, AppColors.text)),
-                  const SizedBox(height: 3),
-                  Text(shield.status, style: AppText.ui(13, FontWeight.w500, _statusColor(shield))),
-                ])),
-                const Icon(Icons.chevron_right, color: AppColors.text3),
+      listenable: shield,
+      builder: (_, __) {
+        final color = _statusColor(shield);
+        return Row(children: [
+          Icon(Icons.shield_outlined, size: 16, color: shield.enabled ? color : AppColors.text3),
+          const SizedBox(width: 8),
+          // One text, so a narrow screen cuts the status's end, not the name.
+          Expanded(
+            child: Text.rich(
+              TextSpan(children: [
+                TextSpan(text: 'Connection shield', style: AppText.ui(13, FontWeight.w500, AppColors.text2)),
+                const TextSpan(text: '   '),
+                TextSpan(text: shield.status, style: AppText.ui(13, FontWeight.w600, color)),
               ]),
-            ));
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (trailing != null) ...[const SizedBox(width: 12), trailing!],
+        ]);
+      },
+    );
   }
 }
 

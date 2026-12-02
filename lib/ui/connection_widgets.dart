@@ -7,6 +7,7 @@ import 'package:ir_net/main.dart';
 import 'package:ir_net/utils/cmd.dart';
 
 import 'components.dart';
+import 'shield_widgets.dart';
 import 'theme.dart';
 
 /// Parsed view of `bloc.ipLookupResult` (ip-api.com json, fields=8923).
@@ -145,39 +146,53 @@ class ConnectionHeroCard extends StatelessWidget {
       gradient: AppGradients.card,
       padding: const EdgeInsets.all(22),
       onTap: onDetails,
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          CountryFlagTile(
-            countryCode: info.countryCode,
-            size: 56,
-            iconSize: 28,
-            radius: 16,
-          ),
-          const SizedBox(width: 20),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Overline('Connected from'),
-                const SizedBox(height: 6),
-                _countryLine(info, 24),
-                const SizedBox(height: 5),
-                Text(
-                  detail.isEmpty ? 'Resolving location…' : detail,
-                  style: AppText.ui(13, FontWeight.w400, AppColors.text2),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 16),
-          _IpDnsSummary(ip: info.ip),
-          if (onDetails != null) ...[
-            const SizedBox(width: 10),
-            const Icon(Icons.chevron_right, size: 20, color: AppColors.text3),
-          ],
+          _wideTop(info, detail),
+          const SizedBox(height: 18),
+          Container(height: 1, color: AppColors.line),
+          const SizedBox(height: 14),
+          const ShieldStatusLine(),
         ],
       ),
+    );
+  }
+
+  /// Flag, where the traffic comes out, and the public IP and DNS.
+  Widget _wideTop(ConnectionInfo info, String detail) {
+    return Row(
+      children: [
+        CountryFlagTile(
+          countryCode: info.countryCode,
+          size: 56,
+          iconSize: 28,
+          radius: 16,
+        ),
+        const SizedBox(width: 20),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Overline('Connected from'),
+              const SizedBox(height: 6),
+              _countryLine(info, 24),
+              const SizedBox(height: 5),
+              Text(
+                detail.isEmpty ? 'Resolving location…' : detail,
+                style: AppText.ui(13, FontWeight.w400, AppColors.text2),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 16),
+        _IpDnsSummary(ip: info.ip),
+        if (onDetails != null) ...[
+          const SizedBox(width: 10),
+          const Icon(Icons.chevron_right, size: 20, color: AppColors.text3),
+        ],
+      ],
     );
   }
 
@@ -211,35 +226,28 @@ class ConnectionHeroCard extends StatelessWidget {
           const SizedBox(height: 14),
           Container(height: 1, color: AppColors.line),
           const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              // Long ISP names ("Iran Telecommunication Company PJS") end
-              // in "…" before reaching "Details".
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Overline('ISP'),
-                    const SizedBox(height: 2),
-                    Text(info.isp ?? '—',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppText.mono(13, FontWeight.w500, AppColors.text)),
-                  ],
-                ),
-              ),
-              // The whole card opens the details; this just says so.
-              if (onDetails != null)
-                Row(
-                  children: [
-                    const SizedBox(width: 12),
-                    Text('Details', style: AppText.ui(12, FontWeight.w500, AppColors.text3)),
-                    const Icon(Icons.chevron_right, size: 16, color: AppColors.text3),
-                  ],
-                ),
-            ],
+          const Overline('ISP'),
+          const SizedBox(height: 2),
+          // Long ISP names ("Iran Telecommunication Company PJS") end in "…".
+          Text(info.isp ?? '—',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppText.mono(13, FontWeight.w500, AppColors.text)),
+          const SizedBox(height: 14),
+          Container(height: 1, color: AppColors.line),
+          const SizedBox(height: 12),
+          ShieldStatusLine(
+            // The whole card opens the details (the shield's card is there);
+            // this just says so.
+            trailing: onDetails == null
+                ? null
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('Details', style: AppText.ui(12, FontWeight.w500, AppColors.text3)),
+                      const Icon(Icons.chevron_right, size: 16, color: AppColors.text3),
+                    ],
+                  ),
           ),
         ],
       ),

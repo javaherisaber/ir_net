@@ -27,6 +27,7 @@ import 'package:ir_net/ui/connection_widgets.dart';
 import 'package:ir_net/ui/export_widgets.dart';
 import 'package:ir_net/ui/nav_shell.dart';
 import 'package:ir_net/ui/quality_widgets.dart';
+import 'package:ir_net/ui/shield_widgets.dart';
 import 'package:ir_net/ui/sections.dart';
 import 'package:ir_net/ui/theme.dart';
 import 'package:ir_net/usage_bloc.dart';
@@ -634,6 +635,14 @@ void main() {
     await pumpShell(tester, const Size(390, 844));
     await settle(tester);
     double page() => tester.widget<PageView>(find.byType(PageView)).controller!.page!;
+    // The Connection shield ends the "Connected from" tile, with "Details".
+    final hero = find.byType(ConnectionHeroCard);
+    expect(find.descendant(of: hero, matching: find.textContaining('Connection shield', findRichText: true)),
+        findsOneWidget);
+    expect(find.descendant(of: hero, matching: find.text('Details')), findsOneWidget);
+    expect(find.textContaining('Connection shield', findRichText: true), findsOneWidget,
+        reason: 'not a card of its own');
+    await _shot(tester, 'overview_phone');
     // Frame by frame, so page animations run to the end.
     Future<void> frames() async {
       for (var i = 0; i < 40; i++) {
@@ -696,6 +705,12 @@ void main() {
     expect(find.byType(QualitySummaryCard), findsOneWidget);
     expect(find.textContaining('Top app: Google Chrome'), findsOneWidget);
     await _shot(tester, 'overview_desktop');
+
+    // The Connection shield is a line of the "Connected from" tile, not a
+    // card of its own.
+    final hero = find.byType(ConnectionHeroCard);
+    expect(find.descendant(of: hero, matching: find.byType(ShieldStatusLine)), findsOneWidget);
+    expect(find.textContaining('Connection shield', findRichText: true), findsOneWidget);
 
     // The whole "Connected from" tile opens the Connection section.
     await tester.tap(find.text('CONNECTED FROM'));
