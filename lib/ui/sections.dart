@@ -185,11 +185,12 @@ class SpeedSection extends StatelessWidget {
   Widget build(BuildContext context) {
     const view = SpeedTestView();
     if (compact) return view;
-    // Constrain width on wide desktop so the meter doesn't stretch absurdly.
+    // Two columns on desktop (gauge | server and history), capped so they
+    // don't drift apart on very wide windows.
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
+        constraints: const BoxConstraints(maxWidth: 1100),
         child: view,
       ),
     );

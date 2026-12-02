@@ -11,10 +11,11 @@ import 'dart:io';
 /// server's connection onward and the TLS handshake, several round trips.
 /// Over this connection the second request onward is one round trip.
 class ProxyHttpsConnection {
-  ProxyHttpsConnection._(this._wire, this.host);
+  ProxyHttpsConnection._(this._wire, this.host, this.port);
 
   final _RawWire _wire;
   final String host;
+  final int port;
   bool _reusable = true;
 
   /// Whether another request can go over this connection.
@@ -58,7 +59,7 @@ class ProxyHttpsConnection {
       if (wire.buffered) throw const HttpException('Unexpected data after CONNECT');
       final secure = await RawSecureSocket.secure(raw, subscription: wire.detach(), host: host, context: context)
           .timeout(left());
-      return ProxyHttpsConnection._(_RawWire(secure), host);
+      return ProxyHttpsConnection._(_RawWire(secure), host, port);
     } catch (_) {
       wire.destroy();
       raw.close();
@@ -70,7 +71,8 @@ class ProxyHttpsConnection {
   Future<int> head(String path, {required Duration timeout}) async {
     try {
       await _wire
-          .write(ascii.encode('HEAD $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: IRNet\r\n'
+          .write(ascii.encode('HEAD $path HTTP/1.1\r\nHost: ${port == 443 ? host : '$host:$port'}\r\n'
+              'User-Agent: IRNet\r\n'
               'Accept: */*\r\nConnection: keep-alive\r\n\r\n'))
           .timeout(timeout);
       final head = await _wire.readHead().timeout(timeout);

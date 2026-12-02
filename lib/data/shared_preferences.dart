@@ -176,6 +176,34 @@ class AppSharedPreferences {
     (await _preference).setInt(_keyUsageHistoryFormat, value);
   }
 
+  /// Finished speed tests, newest first (JSON list).
+  static Future<String?> get speedTestHistory async {
+    return (await _preference).getString(_keySpeedTestHistory);
+  }
+
+  static Future<void> setSpeedTestHistory(String value) async {
+    await (await _preference).setString(_keySpeedTestHistory, value);
+  }
+
+  /// The server the user picked (JSON); null tests the lowest-ping one.
+  static Future<String?> get speedTestServer async {
+    return (await _preference).getString(_keySpeedTestServer);
+  }
+
+  static Future<void> setSpeedTestServer(String? value) async {
+    final prefs = await _preference;
+    value == null ? await prefs.remove(_keySpeedTestServer) : await prefs.setString(_keySpeedTestServer, value);
+  }
+
+  /// The last server list from speedtest.net (JSON), for when it can't load.
+  static Future<String?> get speedTestServerList async {
+    return (await _preference).getString(_keySpeedTestServerList);
+  }
+
+  static Future<void> setSpeedTestServerList(String value) async {
+    await (await _preference).setString(_keySpeedTestServerList, value);
+  }
+
   /// Forgets the cached instance so tests can start from fresh mock values.
   @visibleForTesting
   static void resetCache() => __instance = null;
@@ -205,4 +233,7 @@ class AppSharedPreferences {
   static const _keyUsageLookups = 'usageLookups';
   static const _keyUsageHistoryFrom = 'usageHistoryFrom';
   static const _keyUsageHistoryFormat = 'usageHistoryFormat';
+  static const _keySpeedTestHistory = 'speedTestHistory';
+  static const _keySpeedTestServer = 'speedTestServer';
+  static const _keySpeedTestServerList = 'speedTestServerList';
 }

@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_speedtest/flutter_speedtest.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:ir_net/data/kerio.dart';
@@ -17,12 +16,12 @@ import 'package:ir_net/utils/local_network.dart';
 import 'package:ir_net/utils/update_checker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:ir_net/utils/app_info.dart';
-import 'package:ir_net/utils/http.dart';
 import 'package:ir_net/utils/system_tray.dart';
 import 'package:latlng/latlng.dart';
 import 'package:rxdart/rxdart.dart';
 
 import 'quality_bloc.dart';
+import 'speed_bloc.dart';
 import 'usage_bloc.dart';
 import 'v2ray_bloc.dart';
 import 'utils/kerio.dart';
@@ -38,15 +37,12 @@ class AppBloc with AppSystemTray {
   final _clearLeakInput = PublishSubject<void>();
   final _leakChecklist = BehaviorSubject<List<LeakItem>>();
   final _localNetwork = BehaviorSubject<LocalNetworksResult>();
-  final _ping = BehaviorSubject<double?>();
-  final _downloadSpeed = BehaviorSubject<double?>();
-  final _uploadSpeed = BehaviorSubject<double?>();
-  final _speedTestStatus = BehaviorSubject<String>();
   final _kerioBalance = BehaviorSubject<KerioBalance>();
 
   QualityBloc? _quality;
   UsageBloc? _usage;
   V2rayBloc? _v2ray;
+  SpeedTestBloc? _speed;
 
   /// Network quality monitoring (probes are attributed to the public IP).
   QualityBloc get quality => _quality ??= QualityBloc(
@@ -69,6 +65,30 @@ class AppBloc with AppSystemTray {
   @visibleForTesting
   set quality(QualityBloc value) => _quality = value;
 
+  /// The speed test. Its requests follow the same proxy as IRNet's other
+  /// checks, so on Android (where IRNet is outside its own VPN) it measures
+  /// the VPN rather than the bare line.
+  SpeedTestBloc get speed => _speed ??= SpeedTestBloc(proxy: () => _effectiveProxy, via: _speedTestVia);
+
+  @visibleForTesting
+  set speed(SpeedTestBloc value) => _speed = value;
+
+  /// The connection a speed test measures, for its history.
+  String? _speedTestVia() {
+    final vpn = _v2ray?.value.connection;
+    final ip = _ipLookupResult.valueOrNull;
+    final country = ip is Map ? ip['country'] as String? : null;
+    final isp = ip is Map ? ip['isp'] as String? : null;
+    final parts = <String>[];
+    if (vpn != null && vpn.isConnected) {
+      parts.add(vpn.profileName == null ? 'IRNet VPN' : 'VPN ${vpn.profileName}');
+    } else if (isp != null) {
+      parts.add(isp);
+    }
+    if (country != null) parts.add(country);
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+
   /// Per-app / per-destination traffic.
   UsageBloc get usage => _usage ??= UsageBloc(httpClient: () => _client);
 
@@ -85,18 +105,7 @@ class AppBloc with AppSystemTray {
   Stream get clearLeakInput => _clearLeakInput.stream;
   Stream<List<LeakItem>> get leakChecklist => _leakChecklist.stream;
   Stream<LocalNetworksResult> get localNetwork => _localNetwork.stream;
-  Stream<double?> get ping => _ping.stream;
-  Stream<double?> get downloadSpeed => _downloadSpeed.stream;
-  Stream<double?> get uploadSpeed => _uploadSpeed.stream;
-  Stream<String> get speedTestStatus => _speedTestStatus.stream;
   Stream<KerioBalance> get kerioBalance => _kerioBalance.stream;
-
-  final speedtest = FlutterSpeedtest(
-    baseUrl: 'http://speedtest.jaosing.com:8080',
-    pathDownload: '/download',
-    pathUpload: '/upload',
-    pathResponseTime: '/ping',
-  );
 
   /// Creates the client for Kerio requests; tests swap in a fake.
   @visibleForTesting
@@ -118,6 +127,8 @@ class AppBloc with AppSystemTray {
     quality.initialize();
     usage.initialize();
     v2ray.initialize();
+    speed.initialize();
+    unawaited(speed.checkPing());
     _startUpdateChecks();
   }
 
@@ -281,13 +292,9 @@ class AppBloc with AppSystemTray {
         await _checkProxySettings();
         _checkIpLocation();
         _verifyLeakedSites();
-        _checkPing();
+        unawaited(speed.checkPing());
       }
     });
-  }
-
-  void _checkPing() async {
-    _ping.value = await HttpUtils.measureHttpPing();
   }
 
   void _runIpCheckInfinitely() async {
@@ -507,37 +514,13 @@ class AppBloc with AppSystemTray {
     }
   }
 
-  void onConnectionTestClick() async {
-    _downloadSpeed.value = 0;
-    _uploadSpeed.value = 0;
-    _speedTestStatus.value = 'Running';
-    speedtest.getDataspeedtest(
-      downloadOnProgress: ((percent, transferRate) {
-        _downloadSpeed.value = transferRate;
-      }),
-      uploadOnProgress: ((percent, transferRate) {
-        _uploadSpeed.value = transferRate;
-      }),
-      progressResponse: ((responseTime, jitter) {
-        // nothing to do
-      }),
-      onError: ((errorMessage) {
-        _downloadSpeed.value = 0;
-        _uploadSpeed.value = 0;
-        _speedTestStatus.value = 'Error';
-      }),
-      onDone: () {
-        _speedTestStatus.value = 'Done';
-      },
-    );
-  }
-
   void onExitClick() async {
     destroySystemTray();
     _cancelAndroidNotification();
     _stopAndroidService();
     // Persist the last few seconds of quality / usage data, and put the
     // system proxy back (desktop) before the VPN core goes away with us.
+    _speed?.cancel();
     await Future.wait([
       Future.wait([quality.dispose(), usage.dispose()]).timeout(const Duration(seconds: 2), onTimeout: () => []),
       v2ray.dispose().timeout(const Duration(seconds: 8), onTimeout: () {}),
@@ -575,7 +558,8 @@ class AppBloc with AppSystemTray {
   void _handleRefresh() async {
     await _checkProxySettings();
     _loginKerio(false);
-    _checkPing();
+    // The Home tile's ping, on its own (no speed test).
+    unawaited(speed.checkPing());
     _pingGoogle();
     _checkIpLocation();
     _checkKerioBalance();

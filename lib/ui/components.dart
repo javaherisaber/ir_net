@@ -241,6 +241,7 @@ class Pill extends StatelessWidget {
     this.background,
     this.borderColor,
     this.leading,
+    this.shrink = false,
   });
 
   final String label;
@@ -249,6 +250,10 @@ class Pill extends StatelessWidget {
   final Color? background;
   final Color? borderColor;
   final Widget? leading;
+
+  /// Cut a label that doesn't fit with "…" instead of overflowing. Only where
+  /// the pill's width is bounded (a Wrap, Column or Expanded).
+  final bool shrink;
 
   @override
   Widget build(BuildContext context) {
@@ -264,7 +269,16 @@ class Pill extends StatelessWidget {
         children: [
           if (leading != null) ...[leading!, const SizedBox(width: 7)],
           if (dotColor != null) ...[StatusDot(dotColor!, size: 6), const SizedBox(width: 7)],
-          Text(label, style: AppText.ui(11, FontWeight.w600, textColor, letterSpacing: 0.3)),
+          if (shrink)
+            Flexible(
+              child: Text(label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.ui(11, FontWeight.w600, textColor, letterSpacing: 0.3)),
+            )
+          else
+            Text(label, style: AppText.ui(11, FontWeight.w600, textColor, letterSpacing: 0.3)),
         ],
       ),
     );
