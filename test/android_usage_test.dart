@@ -25,6 +25,9 @@ class FakeStats {
 
   /// Names Android gives for uids when asked later ("appNames").
   final names = <int, String>{};
+
+  /// App labels the fake has an icon for ("appIcons").
+  final icons = <String>{};
   final calls = <MethodCall>[];
 
   Future<Object?> handle(MethodCall call) async {
@@ -34,6 +37,12 @@ class FakeStats {
         return access;
       case 'openUsageAccessSettings':
         return null;
+      case 'appIcons':
+        // An icon for every app that is asked for by its package or a known label.
+        return {
+          for (final app in ((call.arguments as Map)['apps'] as List).cast<Map>())
+            if (app['package'] != null || icons.contains(app['name'])) app['name']: Uint8List.fromList([1, 2, 3]),
+        };
       case 'appNames':
         return {for (final uid in ((call.arguments as Map)['uids'] as List).cast<int>()) uid: names[uid] ?? 'App $uid'};
       case 'querySummary':
@@ -179,25 +188,24 @@ void main() {
       expect(ending.validUntil, open.add(const Duration(hours: 2)), reason: 'read again when the bucket ends');
     });
 
-    test('adb\'s own traffic (Shell) is not data usage', () async {
+    test('adb\'s own traffic is listed as "Shell - Local network"', () async {
       stats.totals[10123] = ('Telegram', 5000, 500);
-      stats.totals[2000] = ('Shell', 900000000, 90000000);
+      stats.totals[2000] = ('Shell', 900000, 90000);
       final collector = AndroidUsageCollector(interval: const Duration(milliseconds: 20));
       final now = DateTime.now();
       final current = await collector.totals(now.subtract(const Duration(hours: 1)), now.add(const Duration(hours: 2)));
-      expect(current.map((r) => r.name), ['Telegram']);
+      expect({for (final r in current) r.name: r.rx}, {'Telegram': 5000, 'Shell - Local network': 900000});
       final history = await collector.history(from: now.subtract(const Duration(days: 3)), until: now);
-      expect(history.usage.map((p) => p.app).toSet(), {'Telegram'});
+      expect(history.usage.map((p) => p.app).toSet(), {'Telegram', 'Shell - Local network'});
 
       final batches = <List<FlowDelta>>[];
       final sub = collector.start().listen(batches.add);
       await Future<void>.delayed(const Duration(milliseconds: 10));
-      stats.totals[10123] = ('Telegram', 6000, 500);
-      stats.totals[2000] = ('Shell', 990000000, 90000000);
+      stats.totals[2000] = ('Shell', 990000, 90000);
       await Future<void>.delayed(const Duration(milliseconds: 30));
       await sub.cancel();
       await collector.stop();
-      expect(batches.expand((b) => b).map((d) => d.app).toSet(), {'Telegram'});
+      expect([for (final d in batches.expand((b) => b)) (d.app, d.rx)], [('Shell - Local network', 90000)]);
     });
 
     test('a poll after Android paused the app is a new baseline, not this minute\'s traffic', () async {
@@ -491,6 +499,62 @@ void main() {
         ('Galaxy Watch plug-in', 2030, 2),
         ('Telegram', 5, 1),
       ]);
+      await usage.dispose();
+    });
+
+    test('usage read by a version that listed other apps is read again in full', () async {
+      // An earlier build left Shell out; the marker says the past is settled.
+      stats.totals[10123] = ('Telegram', 5000, 500);
+      var usage = bloc(AndroidUsageCollector(interval: const Duration(hours: 1)));
+      await usage.initialize();
+      await usage.dispose();
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getInt('usageHistoryFormat'), 2);
+      await prefs.setInt('usageHistoryFormat', 1);
+      AppSharedPreferences.resetCache();
+
+      stats.totals[2000] = ('Shell', 0, 0);
+      final before = stats.calls.length;
+      usage = bloc(AndroidUsageCollector(interval: const Duration(hours: 1)));
+      await usage.initialize();
+      expect(stats.calls.length - before, greaterThan(40), reason: '30 days again, not just the last buckets');
+      usage.setRange(UsageRange.last30d);
+      await usage.reload();
+      final apps = {for (final e in (await usage.view.first).entries[UsageDimension.app]!) e.key: e.total};
+      expect(apps['Shell - Local network'], closeTo(apps['Telegram']!, 3000), reason: 'its past is back too');
+      expect(prefs.getInt('usageHistoryFormat'), 2);
+      await usage.dispose();
+    });
+
+    test('app icons are fetched once per name and announced', () async {
+      stats.totals[10123] = ('Telegram', 5000, 500);
+      stats.totals[2000] = ('Shell', 100, 10);
+      stats.icons.add('Old App');
+      final usage = bloc(AndroidUsageCollector(interval: const Duration(hours: 1)));
+      await usage.initialize();
+      var announced = 0;
+      usage.iconsVersion.addListener(() => announced++);
+
+      expect(usage.appIcon('Telegram'), isNull);
+      await usage.requestAppIcons(['Telegram', 'Shell - Local network', 'Old App', 'Removed apps']);
+      expect(usage.appIcon('Telegram'), isNotNull);
+      expect(usage.appIcon('Shell - Local network'), isNotNull, reason: 'by its package: the label is just "Shell"');
+      expect(usage.appIcon('Old App'), isNotNull, reason: 'not seen this run: found by its label');
+      expect(usage.appIcon('Removed apps'), isNull);
+      expect(announced, 1);
+      final request = stats.calls.lastWhere((c) => c.method == 'appIcons');
+      final asked = {for (final a in ((request.arguments as Map)['apps'] as List).cast<Map>()) a['name']: a['package']};
+      expect(asked, {
+        'Telegram': 'pkg.10123',
+        'Shell - Local network': 'pkg.2000', // what the totals said (com.android.shell on a phone)
+        'Old App': null,
+        'Removed apps': null,
+      });
+
+      final calls = stats.calls.length;
+      await usage.requestAppIcons(['Telegram', 'Removed apps']);
+      expect(stats.calls.length, calls, reason: 'also not for the ones without an icon');
+      expect(announced, 1);
       await usage.dispose();
     });
 

@@ -6,6 +6,8 @@ import android.app.usage.NetworkStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Handler
@@ -14,6 +16,7 @@ import android.os.Process
 import android.provider.Settings
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 
 /**
  * Per-app traffic from [NetworkStatsManager] for the Data usage section.
@@ -57,8 +60,69 @@ class NetworkUsageHandler(private val context: Context) : MethodChannel.MethodCa
                 val uids = call.argument<List<Number>>("uids").orEmpty()
                 result.success(uids.associate { it.toInt() to describe(it.toInt()).second })
             }
+            // Launcher icons (PNG) for the apps in the Data usage list, by
+            // the name they are listed under; "package" when it is known.
+            "appIcons" -> {
+                val apps = call.argument<List<Map<String, Any?>>>("apps").orEmpty()
+                val size = (call.argument<Number>("size") ?: 96).toInt().coerceIn(24, 256)
+                Thread {
+                    val icons = try {
+                        appIcons(apps, size)
+                    } catch (e: Exception) {
+                        emptyMap()
+                    }
+                    mainHandler.post { result.success(icons) }
+                }.start()
+            }
             else -> result.notImplemented()
         }
+    }
+
+    /** Installed apps by their (lower-case) label, built on first use. */
+    @Volatile
+    private var packagesByLabel: Map<String, String>? = null
+
+    private fun packageOfLabel(label: String): String? {
+        val index = packagesByLabel ?: run {
+            val pm = context.packageManager
+            val built = HashMap<String, String>()
+            for (info in pm.getInstalledApplications(0)) {
+                val name = try {
+                    pm.getApplicationLabel(info).toString()
+                } catch (e: Exception) {
+                    continue
+                }
+                built.putIfAbsent(name.lowercase(), info.packageName)
+            }
+            built.also { packagesByLabel = it }
+        }
+        return index[label.lowercase()]
+    }
+
+    private fun appIcons(apps: List<Map<String, Any?>>, size: Int): Map<String, ByteArray> {
+        val pm = context.packageManager
+        val icons = HashMap<String, ByteArray>()
+        for (app in apps) {
+            val name = app["name"] as? String ?: continue
+            // The name is the app's label, or its package when it has none.
+            val candidates = listOfNotNull(app["package"] as? String, packageOfLabel(name), name)
+            for (pkg in candidates) {
+                val icon = try {
+                    pm.getApplicationIcon(pkg)
+                } catch (e: PackageManager.NameNotFoundException) {
+                    continue
+                }
+                val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                icon.setBounds(0, 0, size, size)
+                icon.draw(Canvas(bitmap))
+                val out = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                bitmap.recycle()
+                icons[name] = out.toByteArray()
+                break
+            }
+        }
+        return icons
     }
 
     private fun hasUsageAccess(): Boolean {

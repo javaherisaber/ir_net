@@ -86,6 +86,11 @@ abstract class UsageCollector {
   Future<UsageHistory> history({required DateTime from, required DateTime until}) =>
       throw UnsupportedError('$source keeps no history');
 
+  /// Changes when [history] reports the same past differently (which apps
+  /// it lists, or under which names): what was stored from it is then read
+  /// again in full.
+  int get historyFormat => 1;
+
   /// Since when [start]'s deltas run without a break (they restart after the
   /// OS paused the app); null before the first sample.
   DateTime? get liveSince => null;
@@ -93,6 +98,10 @@ abstract class UsageCollector {
   /// Which of the app names usage is [stored] under have a better one by
   /// now: the stored name → the name to move that usage to.
   Future<Map<String, String>> betterNames(Set<String> stored) async => const {};
+
+  /// The apps' own icons (PNG, [size] pixels square) for the [names] usage is
+  /// listed under, where the OS has one.
+  Future<Map<String, Uint8List>> appIcons(Iterable<String> names, {int size = 96}) async => const {};
 
   /// Emits the traffic seen since the previous emission. The stream reports
   /// an error and closes when the collector cannot run.
@@ -780,21 +789,31 @@ class AndroidUsageCollector extends UsageCollector {
   Future<void> requestSetup() => _channel.invokeMethod<void>('openUsageAccessSettings');
 
   /// Android's "Shell" (com.android.shell): what adb commands run as. Its
-  /// traffic is development work over USB or the local Wi-Fi (installs,
-  /// screenshots, screen mirroring), not internet usage.
+  /// traffic is development work over the local Wi-Fi (installs,
+  /// screenshots, screen mirroring), not internet usage. Android doesn't
+  /// say where any app's traffic went, so local traffic can't be left out
+  /// in general; this one is at least listed as what it is.
   static const shellUid = 2000;
+  static const shellName = 'Shell - Local network';
 
-  /// Per-app totals over `[from, to)`, without [shellUid].
+  /// Per-app totals over `[from, to)`.
   Future<List<AndroidAppUsage>> totals(DateTime from, DateTime to) async {
     final rows = await _channel.invokeListMethod<Map<Object?, Object?>>('querySummary', {
           'start': from.millisecondsSinceEpoch,
           'end': to.millisecondsSinceEpoch,
         }) ??
         const [];
-    return [
+    final result = [
       for (final r in rows.map(AndroidAppUsage.fromMap))
-        if (r.uid != shellUid) r,
+        if (r.uid == shellUid)
+          AndroidAppUsage(uid: r.uid, name: shellName, package: r.package, rx: r.rx, tx: r.tx)
+        else
+          r,
     ];
+    for (final r in result) {
+      if (r.package != null) _packages[r.name] = r.package!;
+    }
+    return result;
   }
 
   @override
@@ -803,7 +822,26 @@ class AndroidUsageCollector extends UsageCollector {
   @override
   DateTime? get liveSince => _baselineAt;
 
+  /// 2: Shell is listed (as [shellName]) instead of left out.
+  @override
+  int get historyFormat => 2;
+
   static final _placeholder = RegExp(r'^App (\d+)$');
+
+  /// Package per listed name, as far as the totals have told (names that
+  /// differ from the app's own label can't be looked up by it).
+  final _packages = <String, String>{shellName: 'com.android.shell'};
+
+  @override
+  Future<Map<String, Uint8List>> appIcons(Iterable<String> names, {int size = 96}) async {
+    final icons = await _channel.invokeMapMethod<String, Uint8List>('appIcons', {
+      'apps': [
+        for (final name in names) {'name': name, 'package': _packages[name]},
+      ],
+      'size': size,
+    });
+    return icons ?? const {};
+  }
 
   /// Apps Android didn't name before (IRNet couldn't see the ones without a
   /// launcher icon) were stored as "App 10436".

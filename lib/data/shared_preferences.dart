@@ -167,6 +167,15 @@ class AppSharedPreferences {
     (await _preference).setInt(_keyUsageHistoryFrom, value);
   }
 
+  /// The collector's `historyFormat` the stored usage was read with.
+  static Future<int?> get usageHistoryFormat async {
+    return (await _preference).getInt(_keyUsageHistoryFormat);
+  }
+
+  static Future<void> setUsageHistoryFormat(int value) async {
+    (await _preference).setInt(_keyUsageHistoryFormat, value);
+  }
+
   /// Forgets the cached instance so tests can start from fresh mock values.
   @visibleForTesting
   static void resetCache() => __instance = null;
@@ -195,4 +204,5 @@ class AppSharedPreferences {
   static const _keyUsageTracking = 'usageTracking';
   static const _keyUsageLookups = 'usageLookups';
   static const _keyUsageHistoryFrom = 'usageHistoryFrom';
+  static const _keyUsageHistoryFormat = 'usageHistoryFormat';
 }

@@ -452,6 +452,7 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
     final entries = view?.entries[tab] ?? const <UsageEntry>[];
     final shown = _all ? entries : entries.take(_collapsed).toList();
     final max = entries.isEmpty ? 1 : entries.first.total;
+    if (tab == UsageDimension.app) bloc.usage.requestAppIcons(shown.map((e) => e.key));
     return AppCard(
       padding: EdgeInsets.zero,
       clip: true,
@@ -675,6 +676,26 @@ class _Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: bloc.usage.iconsVersion,
+      builder: (context, _, __) {
+        // The app's own icon where the OS has one (Android).
+        final icon = bloc.usage.appIcon(name);
+        if (icon == null) return _placeholder();
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(7),
+          child: Image.memory(icon,
+              width: 28,
+              height: 28,
+              gaplessPlayback: true,
+              filterQuality: FilterQuality.medium,
+              errorBuilder: (_, __, ___) => _placeholder()),
+        );
+      },
+    );
+  }
+
+  Widget _placeholder() {
     if (vpn) return const IconTile(icon: Icons.vpn_lock, size: 28, iconSize: 15, radius: 8);
     final letter = name.trim().isEmpty ? '?' : name.trim().characters.first.toUpperCase();
     return Container(

@@ -114,6 +114,37 @@ class UsageBloc {
   final _view = BehaviorSubject<UsageSummary>();
   final _filter = BehaviorSubject<UsageFilter>.seeded(const UsageFilter());
 
+  /// App icons by the name usage is listed under; null: the OS has none.
+  final _icons = <String, Uint8List?>{};
+  final _iconsAsked = <String>{};
+
+  /// Changes whenever [appIcon] has new answers.
+  final ValueNotifier<int> iconsVersion = ValueNotifier(0);
+
+  /// The app's own icon (PNG), once [requestAppIcons] has fetched it.
+  Uint8List? appIcon(String name) => _icons[name];
+
+  /// Fetches the icons of [names] that weren't asked for yet (Android).
+  Future<void> requestAppIcons(Iterable<String> names) async {
+    final collector = _collector;
+    if (collector == null) return;
+    final wanted = [
+      for (final n in names)
+        if (_iconsAsked.add(n)) n,
+    ];
+    if (wanted.isEmpty) return;
+    try {
+      final icons = await collector.appIcons(wanted);
+      if (icons.isEmpty) return;
+      _icons.addAll(icons);
+      iconsVersion.value++;
+    } catch (e) {
+      // Ask again next time the list is shown.
+      _iconsAsked.removeAll(wanted);
+      debugPrint('App icons unavailable: $e');
+    }
+  }
+
   Stream<UsageStatus> get status => _status.stream;
   Stream<UsageSummary> get view => _view.stream;
   Stream<UsageFilter> get filter => _filter.stream;
@@ -220,7 +251,9 @@ class UsageBloc {
     try {
       final liveSince = collector.liveSince;
       final oldest = DateTime(now.year, now.month, now.day - (historyDays - 1));
-      final saved = await AppSharedPreferences.usageHistoryFrom;
+      // Read under another format (other apps or names): start over.
+      final sameFormat = await AppSharedPreferences.usageHistoryFormat == collector.historyFormat;
+      final saved = sameFormat ? await AppSharedPreferences.usageHistoryFrom : null;
       var from = saved == null ? oldest : DateTime.fromMillisecondsSinceEpoch(saved);
       // Longer ago than the OS remembers, or a clock that was set back.
       if (from.isBefore(oldest) || from.isAfter(now)) from = oldest;
@@ -235,6 +268,7 @@ class UsageBloc {
       _historyValidUntil = history.validUntil ?? now;
       _historyLiveSince = liveSince;
       await AppSharedPreferences.setUsageHistoryFrom(history.resumeFrom.millisecondsSinceEpoch);
+      if (!sameFormat) await AppSharedPreferences.setUsageHistoryFormat(collector.historyFormat);
     } catch (e) {
       debugPrint('Reading the system\'s usage history failed: $e');
     } finally {
