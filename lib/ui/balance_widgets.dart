@@ -176,7 +176,7 @@ class BalanceSummaryCard extends StatelessWidget {
               const SizedBox(height: 14),
               TrackBar(fraction: v.fraction),
               const SizedBox(height: 9),
-              Text('of ${v.totalText} · Kerio Control',
+              Text('of ${v.totalText}',
                   style: AppText.ui(11, FontWeight.w400, AppColors.text3)),
             ],
           ),
