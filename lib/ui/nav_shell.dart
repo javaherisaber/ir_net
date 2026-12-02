@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'components.dart';
 import 'connection_widgets.dart';
+import 'contact_widgets.dart';
 import 'leak_widgets.dart';
 import 'sections.dart';
 import 'settings_widgets.dart';
@@ -53,6 +54,7 @@ const _navItems = <_NavItem>[
   _NavItem('Network quality', Icons.network_check),
   _NavItem('Data usage', Icons.data_usage),
   _NavItem('Settings', Icons.settings_outlined, showChip: false),
+  _NavItem('Contact', Icons.contact_support_outlined, showChip: false),
 ];
 
 // ───────────────────────────── Desktop ─────────────────────────────
@@ -157,8 +159,10 @@ class _DesktopShellState extends State<_DesktopShell> {
         return const QualitySection();
       case 7:
         return const UsageSection();
-      default:
+      case 8:
         return const SettingsView();
+      default:
+        return const ContactSection();
     }
   }
 
@@ -222,8 +226,16 @@ class _DesktopShellState extends State<_DesktopShell> {
               child: BrandMark(version: AppInfo.version),
             ),
           ),
-          for (var i = 0; i < _navItems.length; i++) _navTile(i),
-          const Spacer(),
+          // Scrolls in a short window rather than pushing the buttons out.
+          Expanded(
+            child: SingleChildScrollView(
+              primary: false,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [for (var i = 0; i < _navItems.length; i++) _navTile(i)],
+              ),
+            ),
+          ),
           // A newer release on GitHub (nothing when up to date).
           const UpdateBanner(),
           const SizedBox(height: 9),
@@ -331,8 +343,8 @@ class _MobileTab {
 }
 
 /// Data usage has a tab only where the OS reports per-app traffic.
-/// The bottom bar. Leaks, Data usage, Speed test and Kerio control open
-/// from their cards on Home as screens of their own.
+/// The bottom bar. Leaks, Data usage, Speed test, Kerio control and Contact
+/// open from their cards on Home as screens of their own.
 const _mobileTabs = <_MobileTab>[
   _MobileTab('Home', Icons.grid_view_rounded),
   _MobileTab('VPN', Icons.vpn_lock_outlined),
@@ -464,6 +476,7 @@ class _MobileShellState extends State<_MobileShell> {
               onOpenUsage: () => _openSection('Data usage', const UsageSection(compact: true)),
               onOpenSpeed: () => _openSection('Speed test', const SpeedSection(compact: true)),
               onOpenBalance: () => _openSection('Kerio control', const BalanceSection(compact: true)),
+              onOpenContact: () => _openSection('Contact', const ContactSection(compact: true)),
             ),
           ),
         ),

@@ -24,6 +24,7 @@ import 'package:ir_net/quality_bloc.dart';
 import 'package:ir_net/ui/call_widgets.dart';
 import 'package:ir_net/ui/charts.dart';
 import 'package:ir_net/ui/connection_widgets.dart';
+import 'package:ir_net/ui/contact_widgets.dart';
 import 'package:ir_net/ui/export_widgets.dart';
 import 'package:ir_net/ui/nav_shell.dart';
 import 'package:ir_net/ui/quality_widgets.dart';
@@ -693,6 +694,30 @@ void main() {
     expect(find.byType(LeakSection), findsNothing);
     expect(page(), 0);
 
+    // Contact has no tab either: its card ends Home, and its rows open links.
+    final opened = <Uri>[];
+    ContactSection.opener = (uri) async {
+      opened.add(uri);
+      return true;
+    };
+    addTearDown(() => ContactSection.opener = openExternally);
+    await tester.ensureVisible(find.byType(ContactSummaryCard));
+    await tester.pump();
+    await tester.tap(find.text('Contact & source code'));
+    await frames();
+    expect(find.byType(ContactSection), findsOneWidget);
+    expect(find.text('Contact'), findsOneWidget, reason: 'the screen title');
+    await _shot(tester, 'contact_phone');
+    await tester.tap(find.text('m.javaherisaber@gmail.com'));
+    await tester.tap(find.text('javaherisaber/ir_net'));
+    await tester.pump();
+    expect(opened.map((u) => u.scheme), ['mailto', 'https']);
+    expect(opened.last.host, 'github.com');
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await frames();
+    expect(find.byType(ContactSection), findsNothing);
+    expect(page(), 0);
+
     // On Home, Back is left to Android (it closes the screen as before).
     final popScope = tester.widget(find.byWidgetPredicate((w) => w is PopScope).first) as PopScope;
     expect(popScope.canPop, isTrue);
@@ -706,7 +731,7 @@ void main() {
     await pumpShell(tester, const Size(1100, 1000));
     final back = find.byTooltip('Back to Overview');
     for (final section in ['VPN', 'Site leaks', 'Connection', 'Kerio control', 'Speed test',
-      'Network quality', 'Data usage', 'Settings']) {
+      'Network quality', 'Data usage', 'Settings', 'Contact']) {
       expect(back, findsNothing);
       await tester.tap(find.text(section).first);
       await settle(tester);
@@ -715,6 +740,44 @@ void main() {
       await settle(tester);
       expect(find.byType(OverviewSection), findsOneWidget, reason: section);
     }
+    await tearDownBlocs(tester);
+  });
+
+  testWidgets('desktop sidebar opens Contact, whose links open; a short window scrolls the sidebar', (tester) async {
+    await setUpBlocs(tester);
+    final opened = <Uri>[];
+    ContactSection.opener = (uri) async {
+      opened.add(uri);
+      return true;
+    };
+    addTearDown(() => ContactSection.opener = openExternally);
+    await pumpShell(tester, const Size(1100, 1000));
+    expect(find.byType(ContactSummaryCard), findsNothing, reason: 'the sidebar has it on desktop');
+    await tester.tap(find.text('Contact').first);
+    await settle(tester);
+    expect(find.byType(ContactSection), findsOneWidget);
+    await _shot(tester, 'contact_desktop');
+    for (final row in ['Email', 'Telegram', 'GitHub']) {
+      await tester.tap(find.text(row));
+      await tester.pump();
+    }
+    expect(opened.map((u) => u.toString()), [
+      startsWith('mailto:m.javaherisaber@gmail.com'),
+      'https://t.me/mehdi_javaherisaber',
+      'https://github.com/javaherisaber/ir_net',
+    ]);
+
+    // Too short for every item: the list scrolls; Refresh and Exit stay put.
+    await pumpShell(tester, const Size(1100, 560));
+    await settle(tester);
+    expect(tester.takeException(), isNull);
+    expect(find.text('Exit').hitTestable(), findsOneWidget);
+    await tester.ensureVisible(find.text('Contact').first);
+    await tester.pump();
+    expect(find.text('Exit').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Contact').first);
+    await settle(tester);
+    expect(find.byType(ContactSection), findsOneWidget);
     await tearDownBlocs(tester);
   });
 

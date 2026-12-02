@@ -9,6 +9,7 @@ import 'balance_widgets.dart';
 import 'call_widgets.dart';
 import 'components.dart';
 import 'connection_widgets.dart';
+import 'contact_widgets.dart';
 import 'export_widgets.dart';
 import 'leak_widgets.dart';
 import 'quality_widgets.dart';
@@ -30,6 +31,7 @@ class OverviewSection extends StatelessWidget {
     this.onOpenSpeed,
     this.onOpenQuality,
     this.onOpenUsage,
+    this.onOpenContact,
   });
 
   final bool compact;
@@ -40,6 +42,9 @@ class OverviewSection extends StatelessWidget {
   final VoidCallback? onOpenSpeed;
   final VoidCallback? onOpenQuality;
   final VoidCallback? onOpenUsage;
+
+  /// Phones only: the desktop sidebar has Contact.
+  final VoidCallback? onOpenContact;
 
   @override
   Widget build(BuildContext context) {
@@ -82,6 +87,10 @@ class OverviewSection extends StatelessWidget {
         ],
         SizedBox(height: gap),
         SpeedSummaryCard(onTap: onOpenSpeed),
+        if (onOpenContact != null) ...[
+          SizedBox(height: gap),
+          ContactSummaryCard(onTap: onOpenContact),
+        ],
       ],
     );
   }
