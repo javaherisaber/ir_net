@@ -121,6 +121,16 @@ void main() {
     expect(assess(clean, route: bare).level, 'Partial coverage');
   });
 
+  test('IPv4 and UDP agree with a VPN exit already seen before connecting', () {
+    final sample = ShieldSample(ipv4: v4, system4: v4.ip, udp: v4.ip);
+    final report = assess(sample, prior: {v4.ip});
+    for (final name in ['IPv4', 'UDP (STUN)']) {
+      expect(report.protocols.singleWhere((p) => p.name == name).finding, ShieldFinding.match);
+    }
+    expect(report.leaks, 0);
+    expect(report.level, 'Partial coverage'); // IPv6 and DNS are still unverified.
+  });
+
   test('counts protocols exposing the prior address and separates unverified resolver differences', () {
     const s = ShieldSample(ipv4: v4, system4: home, udp: home, systemDns: {'1.1.1.1'}, exitDns: {'8.8.4.4'});
     final r = assess(s, priorDns: {'1.1.1.1'});
@@ -299,6 +309,56 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getStringList('shield.countries')!.length, 5);
     expect(prefs.getStringList('shield.countries'), isNot(contains(home)));
+    monitor.dispose();
+  });
+
+  testWidgets('Check now runs immediately, prevents duplicate checks and restarts the interval',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({'shield.enabled': true});
+    final probes = <PendingProbe>[];
+    final monitor = ShieldMonitor(
+      route: () => tunnel,
+      routeChanges: () => const Stream.empty(),
+      device: FakeDevice(),
+      clock: tester.binding.clock.now,
+      makeProbe: () {
+        final probe = PendingProbe();
+        probes.add(probe);
+        return probe;
+      },
+    );
+    await monitor.initialize();
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: SingleChildScrollView(child: ShieldCard(monitor: monitor)))));
+    await tester.pump(Duration.zero);
+    probes.single.answer.complete(clean);
+    await tester.pump(Duration.zero);
+    final firstReport = monitor.report!;
+
+    await tester.pump(const Duration(seconds: 5));
+    final button = find.ancestor(of: find.text('Check now'), matching: find.bySubtype<TextButton>());
+    await tester.tap(button);
+    await tester.pump();
+    expect(probes, hasLength(2));
+    expect(tester.widget<TextButton>(button).onPressed, isNull);
+    await monitor.checkNow();
+    expect(probes, hasLength(2));
+
+    probes.last.answer.complete(clean);
+    await tester.pump(Duration.zero);
+    expect(monitor.report!.time, firstReport.time.add(const Duration(seconds: 5)));
+    expect(tester.widget<TextButton>(button).onPressed, isNotNull);
+    await tester.pump(ShieldMonitor.interval - const Duration(seconds: 5));
+    expect(probes, hasLength(2));
+    await tester.pump(const Duration(seconds: 5));
+    expect(probes, hasLength(3));
+
+    monitor.setOnline(false);
+    probes.last.answer.complete(clean);
+    await tester.pump(Duration.zero);
+    expect(tester.widget<TextButton>(button).onPressed, isNull);
+    expect(monitor.report, isNull);
+    await tester.pumpWidget(const SizedBox());
     monitor.dispose();
   });
 

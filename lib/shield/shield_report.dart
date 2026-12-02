@@ -107,10 +107,6 @@ ShieldCheck _ipPath(String name, String? actual, String? reference, Set<String> 
   if (reference == null) {
     return ShieldCheck(name, ShieldFinding.unknown, '$actual · no VPN reference for this address family.');
   }
-  if (actual == reference && prior.contains(actual)) {
-    return ShieldCheck(
-        name, ShieldFinding.review, '$actual · the VPN path also shows the address seen before connecting.');
-  }
   if (actual == reference) {
     return ShieldCheck(name, ShieldFinding.match, '$actual · matches the reference exit.');
   }

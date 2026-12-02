@@ -55,6 +55,7 @@ class ShieldMonitor extends ChangeNotifier {
   bool get checking => _active != null;
   bool get ready => _prefs != null;
   bool get _canRun => enabled && !_closed && !_sleeping && (!_background || monitorInBackground) && _online;
+  bool get canCheckNow => _canRun && !checking && route() != null;
 
   String get status {
     if (!enabled) return 'Off';
@@ -225,10 +226,10 @@ class ShieldMonitor extends ChangeNotifier {
 
   void _schedule(Duration delay) {
     _timer?.cancel();
-    if (_canRun) _timer = Timer(delay, _run);
+    if (_canRun) _timer = Timer(delay, checkNow);
   }
 
-  Future<void> _run() async {
+  Future<void> checkNow() async {
     if (!_canRun || checking) return;
     final path = route();
     if (path == null) {
@@ -236,6 +237,8 @@ class ShieldMonitor extends ChangeNotifier {
       _schedule(interval);
       return;
     }
+    _timer?.cancel();
+    _timer = null;
     final revision = _revision;
     _lastStarted = now();
     final probe = _active = makeProbe();

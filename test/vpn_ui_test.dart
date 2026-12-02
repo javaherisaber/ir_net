@@ -378,12 +378,14 @@ void main() {
 
     await pumpPage(tester, const Size(760, 320), tiles());
     expect(find.text('Off'), findsNWidgets(2));
+    expect(find.byIcon(Icons.lock_open_outlined), findsNWidgets(2));
     expect(find.text('38.0 GB left · 23 days left'), findsNWidgets(2));
     await _shot(tester, 'vpn_tile_off');
 
     await tester.runAsync(() => bloc.v2ray.connect());
     await tester.pump();
     expect(find.text('Connected'), findsNWidgets(2));
+    expect(find.byIcon(Icons.lock_rounded), findsNWidgets(2));
     expect(find.text('Disconnect'), findsOneWidget);
     expect(find.byTooltip('Disconnect'), findsOneWidget, reason: 'the phone tile has a power button');
     await _shot(tester, 'vpn_tile_connected');
@@ -392,6 +394,7 @@ void main() {
     await tester.runAsync(() => bloc.v2ray.connect());
     await tester.pump();
     expect(find.text('Failed'), findsNWidgets(2));
+    expect(find.byIcon(Icons.lock_rounded), findsNothing);
     await _shot(tester, 'vpn_tile_failed');
     await tearDownVpn(tester);
   });

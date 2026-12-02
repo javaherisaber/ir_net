@@ -495,8 +495,9 @@ void main() {
 
     expect(find.byType(UsageSection), findsOneWidget);
     expect(find.text('Google Chrome'), findsOneWidget);
-    expect(find.textContaining('V2Box carried'), findsOneWidget, reason: 'VPN transport explained, hidden');
-    expect(find.text('V2Box'), findsNothing);
+    expect(find.textContaining('V2Box carried'), findsOneWidget);
+    expect(find.text('V2Box'), findsOneWidget);
+    expect(find.text('VPN transport · excluded from total'), findsOneWidget);
     await _shot(tester, 'usage_desktop');
 
     // Ranges.
@@ -527,14 +528,15 @@ void main() {
     expect(find.text('Hidden by VPN (fake IP)'), findsNothing);
     await _shot(tester, 'usage_drilldown');
 
-    // Show the VPN transport.
+    // Include VPN transport in aggregate totals. The app still has one row.
     await tester.tap(find.text('App: Google Chrome'));
     await settle(tester);
-    await tester.tap(find.text('Show'));
+    await tester.tap(find.text('Include'));
     await settle(tester);
     await tester.tap(find.textContaining('Apps'));
     await tester.pump();
     expect(find.text('V2Box'), findsOneWidget);
+    expect(find.text('VPN transport · excluded from total'), findsNothing);
 
     await tearDownBlocs(tester);
   });
@@ -696,6 +698,90 @@ void main() {
     expect(popScope.canPop, isTrue);
 
     await tester.pumpWidget(const SizedBox());
+    await tearDownBlocs(tester);
+  });
+
+  testWidgets('every desktop section has a back button that returns to Overview', (tester) async {
+    await setUpBlocs(tester);
+    await pumpShell(tester, const Size(1100, 1000));
+    final back = find.byTooltip('Back to Overview');
+    for (final section in ['VPN', 'Site leaks', 'Connection', 'Kerio control', 'Speed test',
+      'Network quality', 'Data usage', 'Settings']) {
+      expect(back, findsNothing);
+      await tester.tap(find.text(section).first);
+      await settle(tester);
+      expect(back, findsOneWidget, reason: section);
+      await tester.tap(back);
+      await settle(tester);
+      expect(find.byType(OverviewSection), findsOneWidget, reason: section);
+    }
+    await tearDownBlocs(tester);
+  });
+
+  testWidgets('desktop mouse buttons and driver shortcuts share section history', (tester) async {
+    await setUpBlocs(tester);
+    await pumpShell(tester, const Size(1100, 1000));
+    Future<void> mouse(int buttons) async {
+      await tester.tapAt(const Offset(700, 32), kind: PointerDeviceKind.mouse, buttons: buttons);
+      await settle(tester);
+    }
+    Future<void> shortcut(LogicalKeyboardKey modifier, LogicalKeyboardKey key) async {
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(modifier);
+      await settle(tester);
+    }
+    Future<void> native(String method) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage('ir_net/desktop_navigation',
+          const StandardMethodCodec().encodeMethodCall(MethodCall(method)), (_) {});
+      await settle(tester);
+    }
+
+    await mouse(kBackMouseButton);
+    expect(find.byType(OverviewSection), findsOneWidget);
+    await tester.tap(find.text('CONNECTED FROM'));
+    await settle(tester);
+    await tester.tap(find.text('Data usage').first);
+    await settle(tester);
+    await tester.tap(find.text('Data usage').first); // Reselecting a section does not add a visit.
+    await mouse(kBackMouseButton);
+    expect(find.byType(ConnectionSection), findsOneWidget);
+    await mouse(kForwardMouseButton);
+    expect(find.byType(UsageSection), findsOneWidget);
+    await tester.tap(find.byTooltip('Back to Overview'));
+    await settle(tester);
+    expect(find.byType(OverviewSection), findsOneWidget);
+    await native('forward');
+    expect(find.byType(ConnectionSection), findsOneWidget);
+    await shortcut(LogicalKeyboardKey.metaLeft, LogicalKeyboardKey.bracketRight);
+    expect(find.byType(UsageSection), findsOneWidget);
+    await native('back');
+    expect(find.byType(ConnectionSection), findsOneWidget);
+    await tester.tap(find.text('Site leaks').first);
+    await settle(tester);
+    await mouse(kForwardMouseButton); // Going elsewhere cleared the old forward path.
+    expect(find.byType(LeakSection), findsOneWidget);
+    await tester.tap(find.byType(TextField));
+    await shortcut(LogicalKeyboardKey.altLeft, LogicalKeyboardKey.arrowLeft);
+    expect(find.byType(LeakSection), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.browserBack, platform: 'windows');
+    await settle(tester);
+    expect(find.byType(ConnectionSection), findsOneWidget);
+
+    final nav = Navigator.of(tester.element(find.byType(ConnectionSection)));
+    showDialog<void>(
+      context: tester.element(find.byType(ConnectionSection)),
+      builder: (_) => const AlertDialog(content: Text('Dialog open')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await native('back');
+    await mouse(kBackMouseButton);
+    expect(find.text('Dialog open'), findsOneWidget);
+    nav.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(ConnectionSection), findsOneWidget);
     await tearDownBlocs(tester);
   });
 

@@ -402,7 +402,7 @@ class UsageBloc {
       binSeconds: binSeconds,
       utcOffset: now.timeZoneOffset,
       filters: filter.filters,
-      excludeVpnApps: filter.includeVpnTransport ? const {} : summary.hiddenVpnApps,
+      excludeVpnApps: summary.countsVpnTransport ? const {} : summary.hiddenVpnApps,
     );
     if (!identical(filter, _filter.value)) return;
     _view.value = summary;

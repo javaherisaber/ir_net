@@ -360,6 +360,9 @@ exit 3
   group('names and addresses', () {
     test('app names from executable paths', () {
       expect(appNameFromPath('/Applications/Telegram.app/Contents/MacOS/Telegram'), 'Telegram');
+      expect(appNameFromPath('/Applications/IRNet.app/Contents/MacOS/IRNet'), 'IRNet');
+      expect(appNameFromPath('/Applications/IRNet.app/Contents/MacOS/xray'), 'xray');
+      expect(appNameFromPath('/Library/PrivilegedHelperTools/com.buildtoapp.irnet/xray'), 'xray');
       expect(
           appNameFromPath('/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/'
               'com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking'),
@@ -568,7 +571,7 @@ exit 3
       expect((await store.providerNames())['example.com'], 'Example GmbH');
     });
 
-    test('summary hides the VPN transport copy while a tunnel is active', () async {
+    test('apps show VPN transport while the device total excludes the forwarded copy', () async {
       await seed();
       final records = await store.records(t0, t0 + 3600);
       final summary = UsageSummary(
@@ -577,19 +580,36 @@ exit 3
       expect(summary.hiddenVpnApps, {'V2Box'});
       expect(summary.hiddenVpnBytes, 2200);
       expect(summary.total, 1650 + 330 + 10);
-      expect(summary.entries[UsageDimension.app]!.map((e) => e.key), ['Google Chrome', 'Telegram']);
+      final apps = summary.entries[UsageDimension.app]!;
+      expect(apps.map((e) => e.key), ['V2Box', 'Google Chrome', 'Telegram']);
+      expect((apps.first.rx, apps.first.tx, apps.first.vpnTransportBytes), (2000, 200, 2200));
+      expect(summary.topCountedApp!.key, 'Google Chrome');
       expect(summary.entries[UsageDimension.domain]!.first.topCountry, 'DE');
 
       final withVpn = UsageSummary(
           range: UsageRange.today, from: t0, to: t0 + 3600, records: records,
           countryNames: const {}, providerNames: const {}, includeVpnTransport: true);
       expect(withVpn.total, summary.total + 2200);
+      expect(withVpn.entries[UsageDimension.app]!.first.total, 2200);
 
       final filtered = UsageSummary(
           range: UsageRange.today, from: t0, to: t0 + 3600, records: records,
           countryNames: const {}, providerNames: const {}, filters: const {UsageDimension.app: 'Telegram'});
       expect(filtered.total, 340);
       expect(filtered.entries[UsageDimension.country]!.map((e) => e.key), ['NL', '']);
+    });
+
+    test('a VPN app with both transport and tunnel sockets appears once with its full process traffic', () {
+      final summary = UsageSummary(range: UsageRange.today, from: 0, to: 1,
+          countryNames: const {}, providerNames: const {}, records: const [
+        UsageRecord(app: 'xray', domain: '', country: '', iface: InterfaceKind.physical, rx: 100, tx: 40),
+        UsageRecord(app: 'xray', domain: '', country: '', iface: InterfaceKind.other, rx: 3, tx: 1),
+        UsageRecord(app: 'xray', domain: '', country: '', iface: InterfaceKind.tunnel, rx: 10, tx: 5),
+      ]);
+      final app = summary.entries[UsageDimension.app]!.single;
+      expect((app.key, app.rx, app.tx, app.vpnTransportBytes), ('xray', 113, 46, 144));
+      expect(summary.countedAppBytes(app), 15);
+      expect(summary.total, 15);
     });
 
     test('without tunnel traffic nothing is hidden (proxy-mode VPNs)', () {

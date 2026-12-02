@@ -2132,14 +2132,14 @@ class VpnSummaryCard extends StatelessWidget {
         final sub = s.subscriptionById(target.groupId ?? profile?.subscriptionId);
         final delay = profile == null ? null : s.delays[profile.id];
         final cut = s.networkCut && !c.isConnected && !c.isBusy;
-        final (word, color, soft) = cut
-            ? ('Network off', AppColors.bad, AppColors.badSoft)
+        final (word, color, soft, icon) = cut
+            ? ('Network off', AppColors.bad, AppColors.badSoft, Icons.block)
             : switch (c.phase) {
-                ConnectionPhase.connected => ('Connected', AppColors.good, AppColors.goodSoft),
-                ConnectionPhase.connecting => ('Connecting', AppColors.warn, AppColors.warnSoft),
-                ConnectionPhase.disconnecting => ('Disconnecting', AppColors.warn, AppColors.warnSoft),
-                ConnectionPhase.failed => ('Failed', AppColors.bad, AppColors.badSoft),
-                ConnectionPhase.disconnected => ('Off', AppColors.text3, AppColors.card2),
+                ConnectionPhase.connected => ('Connected', AppColors.good, AppColors.goodSoft, Icons.lock_rounded),
+                ConnectionPhase.connecting => ('Connecting', AppColors.warn, AppColors.warnSoft, Icons.sync_rounded),
+                ConnectionPhase.disconnecting => ('Disconnecting', AppColors.warn, AppColors.warnSoft, Icons.sync_rounded),
+                ConnectionPhase.failed => ('Failed', AppColors.bad, AppColors.badSoft, Icons.error_outline),
+                ConnectionPhase.disconnected => ('Off', AppColors.text3, AppColors.card2, Icons.lock_open_outlined),
               };
 
         final lines = <InlineSpan>[];
@@ -2175,9 +2175,18 @@ class VpnSummaryCard extends StatelessWidget {
 
         return AppCard(
           onTap: onTap,
+          color: c.isConnected ? Color.alphaBlend(AppColors.good.withValues(alpha: 0.19), AppColors.card) : null,
+          borderColor: c.isConnected ? AppColors.good.withValues(alpha: 0.65) : AppColors.line,
           child: Row(
             children: [
-              IconTile(icon: Icons.vpn_lock_outlined, size: 44, iconSize: 22, color: color, background: soft),
+              IconTile(
+                icon: icon,
+                size: 44,
+                iconSize: 24,
+                radius: c.isConnected ? 22 : 13,
+                color: c.isConnected ? AppColors.onAccent : color,
+                background: c.isConnected ? AppColors.good : soft,
+              ),
               const SizedBox(width: 13),
               Expanded(
                 child: Column(
@@ -2209,7 +2218,7 @@ class VpnSummaryCard extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: AppText.ui(
-                            11, FontWeight.w400, c.phase == ConnectionPhase.failed ? AppColors.bad : AppColors.text3),
+                            11, FontWeight.w400, c.phase == ConnectionPhase.failed ? AppColors.bad : AppColors.text2),
                       ),
                     ],
                   ],

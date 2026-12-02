@@ -129,6 +129,8 @@ class UsageEntry {
   final String key;
   int rx = 0;
   int tx = 0;
+  /// Bytes this app carried for other apps over the VPN.
+  int vpnTransportBytes = 0;
 
   /// For domains: the country carrying most of the bytes.
   String? topCountry;
@@ -187,11 +189,17 @@ class UsageSummary {
   final Map<UsageDimension, String> filters;
   final bool includeVpnTransport;
 
+  // A single app's detail view shows all its sockets. Clearing the app
+  // filter restores the previous accounting choice for the whole device.
+  bool get countsVpnTransport => includeVpnTransport || filters.containsKey(UsageDimension.app);
+  int countedAppBytes(UsageEntry app) => app.total - (countsVpnTransport ? 0 : app.vpnTransportBytes);
+  UsageEntry? topCountedApp;
+
   int rx = 0;
   int tx = 0;
   int get total => rx + tx;
 
-  /// VPN-client traffic left out of the totals (see [isVpnTransport]).
+  /// VPN-client traffic eligible for exclusion from device totals (see [isVpnTransport]).
   int hiddenVpnBytes = 0;
   final hiddenVpnApps = <String>{};
 
@@ -210,20 +218,31 @@ class UsageSummary {
     final maps = {for (final d in UsageDimension.values) d: <String, UsageEntry>{}};
     for (final r in records) {
       if (!_matchesFilters(r)) continue;
+      final app = maps[UsageDimension.app]!.putIfAbsent(r.app, () => UsageEntry(r.app));
+      app.add(r);
       if (isVpnTransport(r)) {
+        app.vpnTransportBytes += r.total;
         hiddenVpnBytes += r.total;
         hiddenVpnApps.add(r.app);
-        if (!includeVpnTransport) continue;
+        if (!countsVpnTransport) continue;
       }
       rx += r.rx;
       tx += r.tx;
-      for (final d in UsageDimension.values) {
+      for (final d in const [UsageDimension.domain, UsageDimension.country]) {
         maps[d]!.putIfAbsent(r.keyOf(d), () => UsageEntry(r.keyOf(d))).add(r);
       }
     }
     for (final d in UsageDimension.values) {
       entries[d] = maps[d]!.values.where((e) => e.total > 0).toList()
         ..sort((a, b) => b.total.compareTo(a.total));
+    }
+    var largest = 0;
+    for (final app in entries[UsageDimension.app]!) {
+      final counted = countedAppBytes(app);
+      if (counted > largest) {
+        largest = counted;
+        topCountedApp = app;
+      }
     }
   }
 

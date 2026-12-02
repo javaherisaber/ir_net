@@ -251,6 +251,18 @@ void main() {
       expect(view.entries[UsageDimension.domain]!.first.key, '@Example GmbH');
       expect(view.timeline.single.total, 1155);
 
+      usage.setDimensionFilter(UsageDimension.app, 'V2Box');
+      await usage.reload();
+      view = await usage.view.first;
+      expect(view.total, 1350);
+      expect(view.entries[UsageDimension.app]!.single.total, 1350);
+      expect(view.timeline.single.total, 1350);
+      usage.setDimensionFilter(UsageDimension.app, null);
+      await usage.reload();
+      view = await usage.view.first;
+      expect(view.total, 1155);
+      expect(view.timeline.single.total, 1155);
+
       usage.setIncludeVpnTransport(true);
       await usage.reload();
       view = await usage.view.first;

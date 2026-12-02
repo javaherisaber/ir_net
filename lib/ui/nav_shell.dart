@@ -1,4 +1,6 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:ir_net/main.dart';
 import 'package:ir_net/utils/app_info.dart';
 import 'package:ir_net/utils/platform.dart';
@@ -63,9 +65,71 @@ class _DesktopShell extends StatefulWidget {
 }
 
 class _DesktopShellState extends State<_DesktopShell> {
-  int _index = 0;
+  final _history = <int>[0];
+  int _cursor = 0;
+  int get _index => _history[_cursor];
 
-  void _select(int index) => setState(() => _index = index);
+  static const _navigation = MethodChannel('ir_net/desktop_navigation');
+  static const _historyKeys = {
+    SingleActivator(LogicalKeyboardKey.browserBack): -1,
+    SingleActivator(LogicalKeyboardKey.browserForward): 1,
+    SingleActivator(LogicalKeyboardKey.bracketLeft, meta: true): -1,
+    SingleActivator(LogicalKeyboardKey.bracketRight, meta: true): 1,
+    SingleActivator(LogicalKeyboardKey.arrowLeft, meta: true): -1,
+    SingleActivator(LogicalKeyboardKey.arrowRight, meta: true): 1,
+    SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): -1,
+    SingleActivator(LogicalKeyboardKey.arrowRight, alt: true): 1,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    if (PlatformUtils.isDesktop) {
+      _navigation.setMethodCallHandler((call) async {
+        switch (call.method) {
+          case 'back': _moveInHistory(-1);
+          case 'forward': _moveInHistory(1);
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    if (PlatformUtils.isDesktop) _navigation.setMethodCallHandler(null);
+    super.dispose();
+  }
+
+  void _select(int index) {
+    if (_index == index) return;
+    setState(() {
+      _history.removeRange(_cursor + 1, _history.length);
+      _history.add(index);
+      _cursor++;
+    });
+  }
+
+  bool _moveInHistory(int step) {
+    final next = _cursor + step;
+    if (next < 0 || next >= _history.length || ModalRoute.isCurrentOf(context) != true) return false;
+    setState(() => _cursor = next);
+    return true;
+  }
+
+  void _backToOverview() => setState(() => _cursor = _history.lastIndexOf(0, _cursor));
+
+  KeyEventResult _onNavigationKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    for (final entry in _historyKeys.entries) {
+      if (!entry.key.accepts(event, HardwareKeyboard.instance)) continue;
+      final arrow = event.logicalKey == LogicalKeyboardKey.arrowLeft || event.logicalKey == LogicalKeyboardKey.arrowRight;
+      if (arrow && FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<EditableTextState>() != null) {
+        return KeyEventResult.ignored;
+      }
+      return _moveInHistory(entry.value) ? KeyEventResult.handled : KeyEventResult.ignored;
+    }
+    return KeyEventResult.ignored;
+  }
 
   Widget _sectionBody(int index) {
     switch (index) {
@@ -101,7 +165,7 @@ class _DesktopShellState extends State<_DesktopShell> {
   @override
   Widget build(BuildContext context) {
     final item = _navItems[_index];
-    return Scaffold(
+    final page = Scaffold(
       body: Row(
         children: [
           _sidebar(),
@@ -111,6 +175,7 @@ class _DesktopShellState extends State<_DesktopShell> {
                 _header(item),
                 Expanded(
                   child: SingleChildScrollView(
+                    key: PageStorageKey(_index),
                     padding: const EdgeInsets.all(20),
                     child: _sectionBody(_index),
                   ),
@@ -119,6 +184,22 @@ class _DesktopShellState extends State<_DesktopShell> {
             ),
           ),
         ],
+      ),
+    );
+    if (!PlatformUtils.isDesktop) return page;
+    return FocusScope(
+      autofocus: true,
+      onKeyEvent: _onNavigationKey,
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (event) {
+          if (event.kind != PointerDeviceKind.mouse) return;
+          switch (event.buttons) {
+            case kBackMouseButton: _moveInHistory(-1);
+            case kForwardMouseButton: _moveInHistory(1);
+          }
+        },
+        child: page,
       ),
     );
   }
@@ -186,7 +267,7 @@ class _DesktopShellState extends State<_DesktopShell> {
         borderRadius: BorderRadius.circular(11),
         child: InkWell(
           borderRadius: BorderRadius.circular(11),
-          onTap: () => setState(() => _index = i),
+          onTap: () => _select(i),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
             child: Row(
@@ -211,10 +292,6 @@ class _DesktopShellState extends State<_DesktopShell> {
   Widget _moveWindow(Widget child) => PlatformUtils.hiddenTitleBar ? DragToMoveArea(child: child) : child;
 
   Widget _header(_NavItem item) {
-    return _moveWindow(_headerBar(item));
-  }
-
-  Widget _headerBar(_NavItem item) {
     return Container(
       height: 64,
       padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -223,9 +300,22 @@ class _DesktopShellState extends State<_DesktopShell> {
       ),
       child: Row(
         children: [
-          Text(item.title, style: AppText.ui(20, FontWeight.w700, AppColors.text)),
-          const Spacer(),
-          if (item.showChip) const ConnectionChip(),
+          if (PlatformUtils.isDesktop && _index != 0) ...[
+            Tooltip(
+              message: 'Back to Overview',
+              child: IconActionButton(icon: Icons.arrow_back, onPressed: _backToOverview),
+            ),
+            const SizedBox(width: 12),
+          ],
+          Expanded(
+            child: _moveWindow(SizedBox.expand(
+              child: Row(children: [
+                Expanded(child: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: AppText.ui(20, FontWeight.w700, AppColors.text))),
+                if (item.showChip) const ConnectionChip(),
+              ]),
+            )),
+          ),
         ],
       ),
     );

@@ -387,16 +387,18 @@ class _VpnNote extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final apps = view.hiddenVpnApps.join(', ');
+    final bytes = formatBytes(view.hiddenVpnBytes);
+    if (view.filters.containsKey(UsageDimension.app)) {
+      return InfoBanner('This app carried $bytes of VPN transport.', icon: Icons.vpn_lock_outlined);
+    }
     final text = view.includeVpnTransport
-        ? 'Including $apps (${formatBytes(view.hiddenVpnBytes)}): the VPN\'s encrypted copy of '
-            'the traffic above, so totals count it twice.'
-        : '$apps carried ${formatBytes(view.hiddenVpnBytes)} for the apps above (encrypted VPN '
-            'tunnel). It is hidden so traffic isn\'t counted twice.';
+        ? 'The total includes $bytes of VPN transport from $apps. Forwarded traffic can appear twice.'
+        : '$apps carried $bytes of VPN transport. The total excludes these bytes to avoid counting forwarded traffic twice.';
     return InfoBanner(
       text,
       icon: Icons.vpn_lock_outlined,
       action: AppButton(
-        label: view.includeVpnTransport ? 'Hide' : 'Show',
+        label: view.includeVpnTransport ? 'Exclude' : 'Include',
         kind: AppButtonKind.outline,
         height: 30,
         onPressed: () => bloc.usage.setIncludeVpnTransport(!view.includeVpnTransport),
@@ -624,6 +626,12 @@ class _UsageRow extends StatelessWidget {
     switch (dimension) {
       case UsageDimension.app:
         final vpn = looksLikeVpnApp(entry.key);
+        if (entry.vpnTransportBytes > 0 && !view.countsVpnTransport) {
+          final excluded = entry.vpnTransportBytes == entry.total
+              ? 'VPN transport · excluded from total'
+              : '${formatBytes(entry.vpnTransportBytes)} of VPN transport excluded from total';
+          return (entry.key, excluded, _Avatar(entry.key, vpn: true));
+        }
         return (entry.key, vpn ? 'VPN client · $share' : share, _Avatar(entry.key, vpn: vpn));
       case UsageDimension.domain:
         final key = entry.key;
@@ -720,7 +728,7 @@ class UsageSummaryCard extends StatelessWidget {
       stream: bloc.usage.view,
       builder: (context, snapshot) {
         final view = snapshot.data;
-        final top = view?.entries[UsageDimension.app]?.firstOrNull;
+        final top = view?.topCountedApp;
         final (value, unit) = formatBytesParts(view?.total ?? 0);
         return AppCard(
           onTap: onTap,
@@ -750,7 +758,7 @@ class UsageSummaryCard extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               Text(
-                top == null ? 'No traffic recorded yet' : 'Top app: ${top.key} · ${formatBytes(top.total)}',
+                top == null ? 'No traffic recorded yet' : 'Top app: ${top.key} · ${formatBytes(view!.countedAppBytes(top))}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: AppText.ui(11, FontWeight.w400, AppColors.text3),

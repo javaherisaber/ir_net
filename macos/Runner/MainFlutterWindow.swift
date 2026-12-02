@@ -1,12 +1,47 @@
 import Cocoa
 import FlutterMacOS
 
+private final class NavigationViewController: FlutterViewController {
+  private lazy var navigation = FlutterMethodChannel(
+    name: "ir_net/desktop_navigation", binaryMessenger: engine.binaryMessenger)
+
+  @IBAction func goBack(_ sender: Any?) { navigation.invokeMethod("back", arguments: nil) }
+  @IBAction func goForward(_ sender: Any?) { navigation.invokeMethod("forward", arguments: nil) }
+
+  // Mouse drivers can deliver a discrete AppKit swipe instead of a button.
+  // Leave ordinary scroll-wheel and trackpad scrolling to Flutter.
+  override func swipe(with event: NSEvent) {
+    guard abs(event.deltaX) > abs(event.deltaY) else { return super.swipe(with: event) }
+    if event.deltaX > 0 { goBack(nil) } else { goForward(nil) }
+  }
+}
+
 class MainFlutterWindow: NSWindow {
+  // Drivers may send a Command-bracket key equivalent directly to AppKit,
+  // without the modifier key transitions Flutter normally receives.
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    if event.type == .keyDown, modifiers == .command,
+       let navigation = contentViewController as? NavigationViewController {
+      switch event.charactersIgnoringModifiers {
+      case "[":
+        if !event.isARepeat { navigation.goBack(nil) }
+        return true
+      case "]":
+        if !event.isARepeat { navigation.goForward(nil) }
+        return true
+      default:
+        break
+      }
+    }
+    return super.performKeyEquivalent(with: event)
+  }
+
   override func awakeFromNib() {
     // dart:io reports a child process's exit through a pipe; a late write to it
     // must not kill the app (the standalone Dart VM ignores SIGPIPE too).
     signal(SIGPIPE, SIG_IGN)
-    let flutterViewController = FlutterViewController.init()
+    let flutterViewController = NavigationViewController()
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
     // No title bar: the app's own sidebar and header run to the top edge, with

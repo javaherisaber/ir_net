@@ -75,7 +75,17 @@ class ShieldCard extends StatelessWidget {
                   child: Switch.adaptive(
                       value: shield.enabled, onChanged: shield.ready ? shield.setEnabled : null)),
             ]),
-            Text(shield.status, style: AppText.ui(16, FontWeight.w600, _statusColor(shield))),
+            Row(children: [
+              Expanded(
+                  child: Text(shield.status, style: AppText.ui(16, FontWeight.w600, _statusColor(shield)))),
+              TextButton.icon(
+                onPressed: shield.canCheckNow ? shield.checkNow : null,
+                icon: shield.checking
+                    ? const SizedBox.square(dimension: 15, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.refresh, size: 16),
+                label: const Text('Check now'),
+              ),
+            ]),
             const SizedBox(height: 6),
             Text(
                 'Checks every 15 minutes while IRNet is active and after connection changes. '

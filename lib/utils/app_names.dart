@@ -53,6 +53,9 @@ const _friendlyNames = {
 /// ("/Applications/Google Chrome.app/…/Google Chrome Helper" → "Google Chrome"),
 /// otherwise a friendly name for the binary, otherwise its file name.
 String appNameFromPath(String path) {
+  // IRNet's bundled proxy core and its privileged tunnel helper belong to
+  // the same usage row. Keep the GUI's own sockets attributed to IRNet.
+  if (path.endsWith('/IRNet.app/Contents/MacOS/xray')) return 'xray';
   final bundle = _appBundle.firstMatch(path);
   if (bundle != null) return bundle.group(1)!;
   final base = path.split('/').where((p) => p.isNotEmpty).lastOrNull ?? path;
