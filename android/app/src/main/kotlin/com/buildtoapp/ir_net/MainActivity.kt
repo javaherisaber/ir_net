@@ -76,7 +76,8 @@ class MainActivity : FlutterActivity() {
                 "lookupIp" -> {
                     val maxAge = call.argument<Number>("maxAgeMs")?.toLong() ?: 0L
                     IpMonitor.requestFromApp(
-                        applicationContext, call.argument<String>("proxy"), maxAge, call.argument<String>("vpnName")
+                        applicationContext, call.argument<String>("proxy"), maxAge, call.argument<String>("vpnName"),
+                        call.argument<String>("shieldToken")
                     )
                     result.success(null)
                 }

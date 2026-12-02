@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import '../v2ray/models.dart';
@@ -12,7 +13,12 @@ class ShieldCheck {
   final String detail;
 }
 
+/// Stable config IDs identify the VPN. The connection start identifies a
+/// particular session, including a reconnect to that same config.
+typedef ShieldVpn = ({String profileId, String? activeId, DateTime? since});
+
 typedef ShieldRoute = ({
+  ShieldVpn? vpn,
   VpnMode? mode,
   String? proxy,
   String? udpProxy,
@@ -47,37 +53,108 @@ class ShieldSample {
   ExitInfo? get exit => ipv4 ?? ipv6;
 }
 
-/// Bounded, local 24-hour history. Keep one country code and change times.
+/// Keep the last attributable VPN observations across disconnects and restarts.
+/// Only opaque config IDs, a country code and timestamps are written to disk.
 class CountryHistory {
-  String? last;
-  int lastSeen = 0;
-  final changes = <int>[];
+  String? last, _profile, _server, _lastIp;
+  int _countryAt = 0, _vpnAt = 0;
+  final changes = <int>[], switches = <int>[];
   static const limit = 128;
   static const window = Duration(hours: 24);
 
-  CountryHistory([List<String> stored = const []]) {
-    if (stored.length < 2 || !validCountry(stored.first)) return;
-    last = stored.first;
-    lastSeen = int.tryParse(stored[1]) ?? 0;
-    changes.addAll(stored.skip(2).take(limit).map(int.tryParse).whereType<int>());
+  CountryHistory([String? stored]) {
+    if (stored == null) return;
+    try {
+      final data = jsonDecode(stored);
+      if (data is! Map) return;
+      final country = data['country'];
+      last = country is String && validCountry(country) ? country : null;
+      _countryAt = data['countryAt'] is int ? data['countryAt'] : 0;
+      _profile = data['profile'] is String ? data['profile'] : null;
+      _server = data['server'] is String ? data['server'] : null;
+      _vpnAt = data['vpnAt'] is int ? data['vpnAt'] : 0;
+      for (final (key, events) in [('changes', changes), ('switches', switches)]) {
+        final saved = data[key];
+        if (saved is List) events.addAll(saved.whereType<int>().take(limit));
+      }
+    } on FormatException {
+      // Start fresh if the stored history is unreadable.
+    }
   }
 
   static bool validCountry(String? s) => s != null && RegExp(r'^[A-Z]{2}$').hasMatch(s);
-  List<String> get encoded => [
-        if (last != null) ...[last!, '$lastSeen', ...changes.map((t) => '$t')]
-      ];
+  String get encoded => jsonEncode({
+        'country': last,
+        'countryAt': _countryAt,
+        'profile': _profile,
+        'server': _server,
+        'vpnAt': _vpnAt,
+        'changes': changes,
+        'switches': switches,
+      });
 
-  void observe(String? country, DateTime now) {
+  /// Returns true when something besides a baseline's last-seen time changed.
+  bool observe(ShieldVpn? vpn, DateTime now, {String? ip, String? country}) {
     final t = now.millisecondsSinceEpoch;
     final start = t - window.inMilliseconds;
-    changes.removeWhere((c) => c <= start || c > t);
-    if (!validCountry(country)) return;
-    if (last != null && last != country && lastSeen > start && lastSeen <= t) {
-      changes.add(t);
-      if (changes.length > limit) changes.removeAt(0);
+    bool recent(int at) => at > start && at <= t;
+    final previousCount = changes.length + switches.length;
+    changes.removeWhere((at) => !recent(at));
+    switches.removeWhere((at) => !recent(at));
+    var changed = previousCount != changes.length + switches.length;
+    if (vpn == null) return changed;
+
+    final server = vpn.activeId ?? (AutoSelect.isAuto(vpn.profileId) ? null : vpn.profileId);
+    final sameProfile = vpn.profileId == _profile;
+    final knownVpn = _profile != null && recent(_vpnAt);
+    final switched = _server != null && server != null ? _server != server : !sameProfile;
+    if (knownVpn && switched) _append(switches, t);
+    // Auto may learn its active member after connecting. Resolving the member
+    // of the same group for the first time is not a switch.
+    final nextServer = server ?? (knownVpn && sameProfile ? _server : null);
+    changed |= !knownVpn || !sameProfile || nextServer != _server;
+    _profile = vpn.profileId;
+    _server = nextServer;
+    _vpnAt = t;
+
+    if (ip == null || ip.isEmpty || !validCountry(country)) return changed;
+    final knownCountry = last != null && recent(_countryAt);
+    // Two lookup services sometimes disagree about the very same address.
+    if (!knownCountry || ip != _lastIp) {
+      if (knownCountry && last != country) _append(changes, t);
+      changed |= !knownCountry || last != country;
+      last = country;
     }
-    last = country;
-    lastSeen = t;
+    _lastIp = ip;
+    _countryAt = t;
+    return changed;
+  }
+
+  static void _append(List<int> events, int t) {
+    events.add(t);
+    if (events.length > limit) events.removeAt(0);
+  }
+
+  ShieldCheck check(ShieldVpn? vpn, String? exitCountry) {
+    String count(List<int> events) => events.length == limit ? '$limit+' : '${events.length}';
+    final frequent = changes.length >= 3;
+    final measured = vpn != null && validCountry(exitCountry);
+    final status = frequent
+        ? ShieldFinding.review
+        : measured
+            ? ShieldFinding.match
+            : ShieldFinding.unknown;
+    final current = vpn == null
+        ? 'No active IRNet VPN. Tracking paused.'
+        : measured
+            ? 'VPN exit ${last ?? exitCountry}.'
+            : 'VPN exit country unavailable.';
+    return ShieldCheck(
+        'IP country changes',
+        status,
+        '${count(changes)} VPN country ${changes.length == 1 ? 'change' : 'changes'} · '
+            '${count(switches)} VPN ${switches.length == 1 ? 'switch' : 'switches'} in 24 hours. '
+            '${frequent ? 'Frequent country changes. ' : ''}$current');
   }
 }
 
@@ -157,7 +234,6 @@ ShieldReport assessShield(
     Set<String> priorDns = const {}}) {
   final exit = sample.exit;
   final zone = exit?.zone;
-  final count = history.changes.length;
   final scope = switch (route.mode) {
     VpnMode.tunnel => const ShieldCheck('VPN coverage', ShieldFinding.match,
         'IRNet tunnel is connected. App and destination exclusions still apply.'),
@@ -176,16 +252,7 @@ ShieldReport assessShield(
           'Time zone',
           canonicalZone(deviceZone) == canonicalZone(zone) ? ShieldFinding.match : ShieldFinding.review,
           'Device $deviceZone · exit $zone'),
-    ShieldCheck(
-        'IP country changes',
-        count >= 3
-            ? ShieldFinding.review
-            : exit?.country == null
-                ? ShieldFinding.unknown
-                : ShieldFinding.match,
-        '${count == CountryHistory.limit ? '$count+' : count} observed in 24 hours'
-            '${exit?.country == null ? '' : ' · current ${exit!.country}'}'
-            '${count >= 3 ? ' · frequent changes' : ''}.'),
+    history.check(route.vpn, route.proxy == null ? null : exit?.country),
   ];
   if (sample.ipv4?.country != null && sample.ipv6?.country != null) {
     final same = sample.ipv4!.country == sample.ipv6!.country;

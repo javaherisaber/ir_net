@@ -207,6 +207,9 @@ void main() {
     expect(find.textContaining('HTTP 127.0.0.1:10809'), findsOneWidget);
     await _shot(tester, 'vpn_desktop_connected');
 
+    expect(tester.getTopLeft(find.text('My configs')).dy, lessThan(tester.getTopLeft(find.text('Fast VPN · Premium').last).dy));
+    expect(tester.getTopLeft(find.text('My configs · 3')).dx, lessThan(tester.getTopLeft(find.text('Fast VPN · Premium · 6')).dx));
+
     // Focus one subscription.
     await tester.tap(find.text('Family plan · 2'));
     await tester.pump();
@@ -219,6 +222,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.byTooltip('Sort fastest first'));
     await tester.pump();
+    expect(tester.getTopLeft(find.text('My configs')).dy, lessThan(tester.getTopLeft(find.text('Family plan').last).dy));
     await _shot(tester, 'vpn_desktop_sorted');
     await tearDownVpn(tester);
   });
@@ -271,8 +275,23 @@ void main() {
 
     await setUpVpn(tester, seeded: false);
     await pumpPage(tester, phone, const VpnSection(compact: true), padding: 16);
-    expect(find.text('No configs yet'), findsOneWidget);
+    expect(find.text('My configs'), findsOneWidget);
+    expect(find.textContaining('No configs yet'), findsOneWidget);
     await _shot(tester, 'vpn_phone_empty');
+    await tearDownVpn(tester);
+  });
+
+  testWidgets('empty My configs stays first above subscriptions on phone', (tester) async {
+    await setUpVpn(tester);
+    await tester.runAsync(() async {
+      for (final p in bloc.v2ray.value.profilesOf(null)) {
+        await bloc.v2ray.removeProfile(p.id);
+      }
+    });
+    await pumpPage(tester, phone, const VpnSection(compact: true), padding: 16);
+    expect(find.text('No personal configs yet'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('My configs')).dy, lessThan(tester.getTopLeft(find.text('Family plan').last).dy));
+    expect(find.text('My configs · 0'), findsOneWidget);
     await tearDownVpn(tester);
   });
 

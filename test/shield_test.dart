@@ -16,8 +16,10 @@ import 'package:ir_net/ui/shield_widgets.dart';
 import 'package:ir_net/v2ray/models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const tunnel = (mode: VpnMode.tunnel, proxy: '127.0.0.1:8080', udpProxy: null, android: false);
-const bare = (mode: null, proxy: null, udpProxy: null, android: false);
+const vpnA = (profileId: 'vpn-a', activeId: null, since: null);
+const vpnB = (profileId: 'vpn-b', activeId: null, since: null);
+const tunnel = (vpn: vpnA, mode: VpnMode.tunnel, proxy: '127.0.0.1:8080', udpProxy: null, android: false);
+const bare = (vpn: null, mode: null, proxy: null, udpProxy: null, android: false);
 const v4 = (ip: '8.8.8.8', country: 'NL', zone: 'Europe/Amsterdam', lat: 52.3, lon: 4.9, radiusKm: 20.0);
 const v6 = (
   ip: '2001:4860:4860::8888',
@@ -83,20 +85,58 @@ void main() {
   test('country changes count transitions, survive restart, age out and stay bounded', () {
     final h = CountryHistory();
     for (final c in ['NL', 'NL', 'DE', null, 'NL', 'US']) {
-      h.observe(c, time);
+      h.observe(vpnA, time, ip: c, country: c);
     }
     expect(h.changes.length, 3);
-    final restored = CountryHistory(h.encoded)..observe('US', time.add(const Duration(hours: 23)));
+    final restored = CountryHistory(h.encoded)
+      ..observe(vpnA, time.add(const Duration(hours: 23)), ip: 'us', country: 'US');
     expect(restored.changes.length, 3);
-    restored.observe('NL', time.add(const Duration(hours: 24)));
+    restored.observe(vpnB, time.add(const Duration(hours: 24)), ip: 'nl', country: 'NL');
     expect(restored.changes.length, 1);
-    restored.observe('DE', time.add(const Duration(days: 3)));
+    restored.observe(vpnA, time.add(const Duration(days: 3)), ip: 'de', country: 'DE');
     expect(restored.changes, isEmpty);
     for (var i = 0; i < 300; i++) {
-      restored.observe(i.isEven ? 'US' : 'NL', time.add(Duration(days: 3, minutes: i)));
+      restored.observe(i.isEven ? vpnA : vpnB, time.add(Duration(days: 3, minutes: i)),
+          ip: '$i', country: i.isEven ? 'US' : 'NL');
     }
     expect(restored.changes.length, CountryHistory.limit);
-    expect(CountryHistory(['bad']).last, isNull);
+    expect(restored.switches.length, CountryHistory.limit);
+    expect(CountryHistory('bad').last, isNull);
+  });
+
+  test('direct checks and same-profile reconnects preserve the last VPN baseline across restarts', () {
+    final h = CountryHistory()..observe(vpnA, time, ip: 'a', country: 'DE');
+    h.observe(null, time, ip: 'direct', country: 'IR');
+    expect(h.last, 'DE');
+    expect(h.check(null, 'IR').detail, contains('Tracking paused'));
+    final restored = CountryHistory(h.encoded);
+    restored
+        .observe((profileId: vpnA.profileId, activeId: null, since: time), time, ip: 'new-a', country: 'DE');
+    expect(restored.changes, isEmpty);
+    expect(restored.switches, isEmpty);
+    restored.observe(vpnB, time, ip: 'b', country: 'DE');
+    expect(restored.changes, isEmpty);
+    expect(restored.switches.length, 1);
+    restored.observe(null, time, ip: 'direct', country: 'IR');
+    restored.observe(vpnA, time, ip: 'a-fr', country: 'FR');
+    expect(restored.changes.length, 1);
+    expect(restored.switches.length, 2);
+    restored.observe(vpnA, time, ip: 'a-de', country: 'DE');
+    expect(restored.changes.length, 2);
+    expect(restored.switches.length, 2);
+    expect(restored.check(vpnA, 'DE').finding, ShieldFinding.match);
+  });
+
+  test('resolving an Auto member does not invent a switch before its server changes', () {
+    const group = 'auto:group';
+    final h = CountryHistory();
+    for (final id in <String?>[null, 'a', null, 'a', 'b']) {
+      h.observe((profileId: group, activeId: id, since: null), time);
+    }
+    expect(h.switches.length, 1);
+    h.observe((profileId: 'b', activeId: null, since: time), time);
+    expect(h.switches.length, 1);
+    expect(h.changes, isEmpty);
   });
 
   test('offline country comparison handles coasts, large error circles and enclaves', () {
@@ -232,7 +272,8 @@ void main() {
       expect(p, '127.0.0.1:99');
       return '8.8.8.8';
     });
-    const path = (android: true, mode: VpnMode.tunnel, proxy: '127.0.0.1:80', udpProxy: '127.0.0.1:99');
+    const path =
+        (vpn: vpnA, android: true, mode: VpnMode.tunnel, proxy: '127.0.0.1:80', udpProxy: '127.0.0.1:99');
     final sample = await probe.measure(path);
     expect(proxies, [path.proxy]);
     expect(sample.systemPath, false);
@@ -290,25 +331,74 @@ void main() {
         .complete(ShieldSample(ipv4: ShieldProbe.parseExit({'ip': home, 'country_code': 'IR'}, 4)));
     await tester.pump(Duration.zero);
     path = tunnel;
-    monitor.onPublicIp('8.8.8.8', 'NL');
-    monitor.onPublicIp('8.8.8.8', 'BE');
-    monitor.onPublicIp('1.1.1.1', 'DE');
-    monitor.onPublicIp('8.8.4.4', 'NL');
+    void vpnIp(String ip, String country) =>
+        monitor.onPublicIp(ip, country, token: monitor.lookupTokenFor(path.proxy));
+    vpnIp('8.8.8.8', 'NL');
+    vpnIp('8.8.8.8', 'BE');
+    vpnIp('1.1.1.1', 'DE');
+    vpnIp('1.1.1.1', 'DE');
+    vpnIp('8.8.4.4', 'BE');
+    vpnIp('8.8.8.8', 'NL');
     await tester.pump(ShieldMonitor.minSpacing);
     const exposed = ShieldSample(ipv4: v4, system4: home, udp: home);
     rounds.last.answer.complete(exposed);
     await tester.pump(Duration.zero);
     expect(alerts, [2]);
     final row = monitor.report!.checks.singleWhere((c) => c.name == 'IP country changes');
-    expect(row.detail, startsWith('3 observed'));
+    expect(row.detail, startsWith('3 VPN country changes · 0 VPN switches'));
     expect(row.finding, ShieldFinding.review);
     await tester.pump(ShieldMonitor.interval);
     rounds.last.answer.complete(exposed);
     await tester.pump(Duration.zero);
     expect(alerts, [2]);
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getStringList('shield.countries')!.length, 5);
-    expect(prefs.getStringList('shield.countries'), isNot(contains(home)));
+    final stored = prefs.getString('shield.vpnHistory.v2')!;
+    expect(CountryHistory(stored).changes.length, 3);
+    expect(stored, isNot(contains(v4.ip)));
+    expect(stored, isNot(contains(home)));
+    monitor.dispose();
+  });
+
+  testWidgets('late direct, cached and cancelled VPN observations cannot change the reconnect score',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'shield.enabled': true,
+      'shield.countries': ['IR', '${time.millisecondsSinceEpoch}', '${time.millisecondsSinceEpoch}'],
+    });
+    ShieldRoute path = tunnel;
+    final probes = <PendingProbe>[];
+    final monitor = ShieldMonitor(
+        route: () => path,
+        routeChanges: () => const Stream.empty(),
+        device: FakeDevice(),
+        clock: tester.binding.clock.now,
+        makeProbe: () {
+          final p = PendingProbe();
+          probes.add(p);
+          return p;
+        });
+    await monitor.initialize();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.containsKey('shield.countries'), false);
+    await tester.pump(Duration.zero);
+    final old = monitor.lookupTokenFor(path.proxy);
+    monitor.onPublicIp(v4.ip, 'NL', token: old);
+    path = bare;
+    monitor.networkChanged();
+    monitor.onPublicIp(home, 'IR', token: null);
+    final cancelled = probes.single;
+    path = tunnel;
+    monitor.networkChanged();
+    monitor.onPublicIp(home, 'IR', token: null);
+    monitor.onPublicIp(home, 'BE', token: old);
+    cancelled.answer
+        .complete(ShieldSample(ipv4: ShieldProbe.parseExit({'ip': home, 'country_code': 'IR'}, 4)));
+    await tester.pump(ShieldMonitor.minSpacing);
+    probes.last.answer.complete(clean);
+    await tester.pump(Duration.zero);
+    final row = monitor.report!.checks.singleWhere((c) => c.name == 'IP country changes');
+    expect(row.detail, startsWith('0 VPN country changes · 0 VPN switches'));
+    expect(row.detail, contains('VPN exit NL'));
     monitor.dispose();
   });
 
@@ -422,7 +512,7 @@ void main() {
     expect(monitor.status, 'Off');
     expect(monitor.report, isNull);
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getStringList('shield.countries'), isNull);
+    expect(prefs.containsKey('shield.vpnHistory.v2'), isFalse);
     await tester.pumpWidget(const SizedBox());
     monitor.dispose();
   });

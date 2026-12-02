@@ -31,12 +31,12 @@ class ShieldMonitor extends ChangeNotifier {
   static const minSpacing = Duration(minutes: 1);
   static const _enabledKey = 'shield.enabled';
   static const _locationKey = 'shield.location';
-  static const _historyKey = 'shield.countries';
+  static const _historyKey = 'shield.vpnHistory.v2';
   SharedPreferences? _prefs;
   Future<void>? _init;
   StreamSubscription<Object?>? _routes;
   CountryHistory _history = CountryHistory();
-  String? _lastIp;
+  (String, String)? _lastHint;
   final _alertedPaths = <String>{};
   Set<String> _prior = {}, _priorDns = {};
   DateTime? _priorAt, _lastStarted;
@@ -72,14 +72,19 @@ class ShieldMonitor extends ChangeNotifier {
     _prefs = prefs;
     enabled = prefs.getBool(_enabledKey) ?? false;
     useLocation = prefs.getBool(_locationKey) ?? false;
+    // The old counter mixed direct and VPN observations. Its timestamps
+    // contain no route information from which to rebuild a VPN-only count.
+    if (prefs.containsKey('shield.countries')) await prefs.remove('shield.countries');
+    if (_closed) return;
     if (enabled) {
-      _history = CountryHistory(prefs.getStringList(_historyKey) ?? []);
+      _history = CountryHistory(prefs.getString(_historyKey));
       _start();
     }
     notifyListeners();
   }
 
   void _start() {
+    if (_canRun) _record(route()?.vpn, now());
     _routes = routeChanges().listen((_) => networkChanged());
     _schedule(Duration.zero);
   }
@@ -100,7 +105,8 @@ class ShieldMonitor extends ChangeNotifier {
       _priorDns = {};
       _priorAt = null;
       _lastStarted = null;
-      _lastIp = null;
+      _lastHint = null;
+      _lastSavedAt = null;
       _alertedPaths.clear();
       locationMessage = null;
       useLocation = false;
@@ -153,48 +159,60 @@ class ShieldMonitor extends ChangeNotifier {
   void networkChanged() {
     if (!enabled || _closed) return;
     _cancel();
-    final last = _lastStarted;
-    var delay = const Duration(seconds: 2);
-    if (last != null) {
-      final remaining = minSpacing - now().difference(last);
-      if (remaining > delay && remaining <= minSpacing) delay = remaining;
-    }
-    _schedule(delay);
+    _lastHint = null;
+    if (_canRun) _record(route()?.vpn, now());
+    _schedule(_recheckDelay);
     notifyListeners();
   }
 
-  /// Reuse IRNet's existing IP observations to catch country changes between
-  /// shield rounds without polling another service. A geolocation database
-  /// disagreement about the same IP is not an IP change.
-  void onPublicIp(String? ip, String? country) {
-    if (!_canRun || route() == null || ip == null || ip.isEmpty || !CountryHistory.validCountry(country)) {
-      return;
-    }
-    final previous = _history.last;
-    _recordCountry(ip, country, now());
-    if (previous != null && previous != _history.last) {
-      networkChanged();
-    }
+  Duration get _recheckDelay {
+    const settle = Duration(seconds: 2);
+    final last = _lastStarted;
+    if (last == null) return settle;
+    final remaining = minSpacing - now().difference(last);
+    return remaining > settle && remaining <= minSpacing ? remaining : settle;
   }
 
-  void _recordCountry(String? ip, String? country, DateTime time) {
-    if (ip == null || !CountryHistory.validCountry(country)) {
-      _history.observe(null, time);
+  /// Tag the existing IP lookup at dispatch, only if it uses the active core.
+  /// A delayed answer (including Android's cached answers) must still match
+  /// that VPN session before it can enter history. Never include proxy auth.
+  String? lookupTokenFor(String? proxy) {
+    if (!_canRun || proxy == null) return null;
+    final path = route();
+    final vpn = path?.vpn;
+    if (vpn == null || proxy != path?.proxy) return null;
+    return '${vpn.profileId}:${vpn.activeId ?? ''}:${vpn.since?.microsecondsSinceEpoch}:$_revision';
+  }
+
+  void onPublicIp(String? ip, String? country, {required String? token}) {
+    if (!_canRun || ip == null || ip.isEmpty || !CountryHistory.validCountry(country)) return;
+    final path = route();
+    if (path?.vpn == null || path?.proxy == null) return;
+    if (token == null) {
+      // System-path results can arrive after a direct connection ends, or
+      // belong to a bypass rule. Confirm a new country through the core.
+      if (checking) return;
+      final hint = (ip, country!);
+      if (hint != _lastHint && _history.last != null && country != _history.last) {
+        _schedule(_recheckDelay);
+      }
+      _lastHint = hint;
       return;
     }
-    final last = _history.last;
-    final lastSeen = _history.lastSeen;
-    final knownCountry = ip == _lastIp && last != null ? last : country;
-    _lastIp = ip;
-    _history.observe(knownCountry, time);
-    // Refresh a stable baseline occasionally. Steady 20-second IP samples
-    // should not turn into 20-second disk writes.
-    if (last != _history.last ||
-        _lastSavedAt == null ||
-        time.difference(_lastSavedAt!) >= const Duration(hours: 1) ||
-        lastSeen > time.millisecondsSinceEpoch) {
+    if (token != lookupTokenFor(path!.proxy)) return;
+    final previous = _history.last;
+    _record(path.vpn, now(), ip: ip, country: country);
+    if (previous != null && previous != _history.last) networkChanged();
+  }
+
+  void _record(ShieldVpn? vpn, DateTime time, {String? ip, String? country}) {
+    final changed = _history.observe(vpn, time, ip: ip, country: country);
+    final last = _lastSavedAt;
+    if (changed ||
+        (vpn != null &&
+            (last == null || time.isBefore(last) || time.difference(last) >= const Duration(hours: 1)))) {
       _lastSavedAt = time;
-      unawaited(_prefs!.setStringList(_historyKey, _history.encoded));
+      unawaited(_prefs!.setString(_historyKey, _history.encoded));
     }
   }
 
@@ -254,7 +272,7 @@ class ShieldMonitor extends ChangeNotifier {
       if (revision != _revision || !_canRun || path != route()) return;
       final time = now();
       final country = sample.exit?.country;
-      _recordCountry(sample.exit?.ip, country, time);
+      _record(path.vpn, time, ip: path.proxy == null ? null : sample.exit?.ip, country: country);
       if (path.mode == null && path.proxy == null && sample.exit != null) {
         _prior = {if (sample.ipv4 != null) sample.ipv4!.ip, if (sample.ipv6 != null) sample.ipv6!.ip};
         _priorDns = sample.exitDns;

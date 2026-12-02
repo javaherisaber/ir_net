@@ -64,6 +64,10 @@ object IpMonitor {
 
     private var proxy: LookupProxy? = null
     private var last: IpInfo? = null
+    // Session tags are in-memory only. A cached or late answer carries the
+    // tag it had when dispatched, even if the app has since changed VPNs.
+    private var shieldToken: String? = null
+    private var lastShieldToken: String? = null
     private var lastAt = 0L
     private var state: IpState = IpState.Starting
     private var running = false
@@ -144,6 +148,8 @@ object IpMonitor {
         main.removeCallbacks(lookupNow)
         main.removeCallbacks(confirm)
         app = null
+        shieldToken = null
+        lastShieldToken = null
         vpnReported = false
         networkKey = null
         running = false
@@ -166,7 +172,7 @@ object IpMonitor {
      * From the app: look up now through [proxySpec] (the VPN's local proxy,
      * or null), or with [maxAgeMs] reuse an answer that recent.
      */
-    fun requestFromApp(context: Context, proxySpec: String?, maxAgeMs: Long, vpnName: String?) {
+    fun requestFromApp(context: Context, proxySpec: String?, maxAgeMs: Long, vpnName: String?, token: String?) {
         start(context)
         if (vpnName != null && vpnName != this.vpnName) {
             this.vpnName = vpnName
@@ -174,6 +180,7 @@ object IpMonitor {
             if (vpnConnected) show(state)
         }
         setProxy(proxySpec)
+        shieldToken = token
         // With the screen off, the app's periodic checks only need the last answer.
         val age = if (maxAgeMs > 0 && !interactive()) maxOf(maxAgeMs, 5 * 60_000L) else maxAgeMs
         request(300, age)
@@ -245,7 +252,7 @@ object IpMonitor {
         if (maxAgeMs > 0 && cached != null && failures == 0 && !running &&
             System.currentTimeMillis() - lastAt < maxAgeMs
         ) {
-            push(cached)
+            push(cached, lastShieldToken)
             return
         }
         if (running) {
@@ -277,23 +284,25 @@ object IpMonitor {
             awaitProxy()
             return
         }
+        val token = shieldToken.takeIf { via != null && via == proxy }
         executor.execute {
             val outcome = lookup.run(via)
-            main.post { finish(outcome, via) }
+            main.post { finish(outcome, via, token) }
         }
     }
 
-    private fun finish(outcome: LookupOutcome, via: LookupProxy?) {
+    private fun finish(outcome: LookupOutcome, via: LookupProxy?, token: String?) {
         running = false
         val ctx = app ?: return
         when (outcome) {
             is LookupOutcome.Found -> {
                 failures = 0
                 last = outcome.info
+                lastShieldToken = token
                 lastAt = System.currentTimeMillis()
                 prefs(ctx).edit().putString(KEY_LAST, outcome.info.toJson()).apply()
                 show(IpState.Located(outcome.info))
-                push(outcome.info)
+                push(outcome.info, token)
             }
             LookupOutcome.ProxyDown -> {
                 // The VPN behind the proxy has stopped: look up directly.
@@ -348,6 +357,7 @@ object IpMonitor {
         if (p == proxy) return
         if (p != null) refused = null
         proxy = p
+        shieldToken = null
         // A different route: an earlier answer no longer counts.
         lastAt = 0
         failures = 0
@@ -523,10 +533,11 @@ object IpMonitor {
     }
 
     /** Sends a result (or null: none) to the Dart side, when the UI is running. */
-    private fun push(info: IpInfo?) {
+    private fun push(info: IpInfo?, token: String? = null) {
         val channel = dart ?: return
         try {
-            channel.invokeMethod("onIpChanged", info?.toMap() ?: emptyMap<String, Any?>())
+            val payload = info?.toMap().orEmpty()
+            channel.invokeMethod("onIpChanged", if (token == null) payload else payload + ("shieldToken" to token))
         } catch (e: Exception) {
             Log.w(TAG, "Couldn't reach the app", e)
         }

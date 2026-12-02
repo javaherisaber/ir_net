@@ -52,7 +52,8 @@ class AppBloc with AppSystemTray {
       id: 'shield-exposure',
     ),
     routeChanges: () => v2ray.state
-        .map((s) => (s.loaded, s.connection.phase, s.connection.since, s.connection.activeProfileId, s.networkCut))
+        .map((s) => (s.loaded, s.connection.phase, s.connection.since,
+            s.connection.profileId, s.connection.activeProfileId, s.networkCut))
         .distinct()
         .skip(1),
   );
@@ -64,7 +65,11 @@ class AppBloc with AppSystemTray {
     final engine = v2ray.engine;
     final coreProxy = s.connection.httpProxy ?? (engine is DesktopVpnEngine ? engine.diagnosticProxy : null);
     final connected = s.connection.isConnected;
+    final id = s.connection.profileId;
     return (
+      vpn: connected && id != null
+          ? (profileId: id, activeId: s.connection.activeProfileId, since: s.connection.since)
+          : null,
       mode: connected ? s.connection.mode ?? s.mode : null,
       proxy: connected ? coreProxy : _proxyServer,
       udpProxy: v2ray.udpProxy,
@@ -194,7 +199,9 @@ class AppBloc with AppSystemTray {
         // the network or VPN changes.
         final args = call.arguments;
         if (args is Map && args['countryCode'] != null) {
-          _applyIpLookup(Map<String, dynamic>.from(args));
+          final data = Map<String, dynamic>.from(args);
+          final token = data.remove('shieldToken') as String?;
+          _applyIpLookup(data, shieldToken: token);
         } else {
           _checkNetworkConnectivity();
         }
@@ -390,6 +397,7 @@ class AppBloc with AppSystemTray {
   /// (Android reuses one under 15 s old for the periodic check).
   Future<void> _checkIpLocation({bool force = true}) async {
     if (!kIsWeb && Platform.isAndroid) return _requestAndroidIpLookup(force: force);
+    final shieldToken = shield.lookupTokenFor(_effectiveProxy);
     http.Response response;
     try {
       final ipv4 = (await _client.get(Uri.parse("https://api.ipify.org"))).body;
@@ -405,16 +413,16 @@ class AppBloc with AppSystemTray {
       _checkNetworkConnectivity();
       return;
     }
-    _applyIpLookup(jsonDecode(response.body));
+    _applyIpLookup(jsonDecode(response.body), shieldToken: shieldToken);
   }
 
-  void _applyIpLookup(dynamic json) {
+  void _applyIpLookup(dynamic json, {required String? shieldToken}) {
     final lat = json['lat'], lon = json['lon'];
     if (lat is num && lon is num) {
       _latLng.sink.add(LatLng(lat.toDouble(), lon.toDouble()));
     }
     if (json is Map && json['query'] is String && json['countryCode'] is String) {
-      shield.onPublicIp(json['query'], json['countryCode']);
+      shield.onPublicIp(json['query'], json['countryCode'], token: shieldToken);
     }
     _ipLookupResult.value = json;
     quality.onIpLookup(json);
@@ -430,6 +438,7 @@ class AppBloc with AppSystemTray {
       final vpn = _v2ray?.value.connection;
       await platform.invokeMethod('lookupIp', {
         'proxy': _effectiveProxy,
+        'shieldToken': shield.lookupTokenFor(_effectiveProxy),
         'maxAgeMs': force ? 0 : 15000,
         // Named in the notification while the VPN is connected.
         'vpnName': vpn != null && vpn.isConnected ? vpn.profileName : null,

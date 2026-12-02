@@ -282,8 +282,8 @@ class _VpnSectionState extends State<VpnSection> {
   }
 
   List<String> _groupIds(V2rayState s) => [
+        V2rayBloc.manualGroup,
         for (final sub in s.subscriptions) sub.id,
-        if (s.profiles.any((p) => p.subscriptionId == null)) V2rayBloc.manualGroup,
       ];
 
   Widget _tabs(V2rayState s) {
@@ -491,10 +491,10 @@ class _EmptyConfigs extends StatelessWidget {
         children: [
           const IconTile(icon: Icons.vpn_key_outlined, size: 52, iconSize: 26),
           const SizedBox(height: 14),
-          Text('No configs yet', style: AppText.ui(16, FontWeight.w700, AppColors.text)),
+          Text('My configs', style: AppText.ui(16, FontWeight.w700, AppColors.text)),
           const SizedBox(height: 6),
           Text(
-            'Add a VLESS, VMess, Trojan or WireGuard config or a subscription URL from the clipboard, '
+            'No configs yet. Add a VLESS, VMess, Trojan or WireGuard config or a subscription URL from the clipboard, '
             'or scan its QR code.',
             textAlign: TextAlign.center,
             style: AppText.ui(12, FontWeight.w400, AppColors.text3, height: 1.45),
@@ -982,7 +982,7 @@ class _GroupCardState extends State<_GroupCard> {
                     _iconButton(
                       Icons.speed,
                       'Test this group',
-                      testingHere ? null : () => bloc.v2ray.testProfiles(profiles),
+                      testingHere || profiles.isEmpty ? null : () => bloc.v2ray.testProfiles(profiles),
                     ),
                   if (sub != null)
                     updating
@@ -1032,7 +1032,7 @@ class _GroupCardState extends State<_GroupCard> {
             if (profiles.isEmpty)
               Padding(
                 padding: const EdgeInsets.all(16),
-                child: Text('No configs in this subscription', style: AppText.ui(12, FontWeight.w400, AppColors.text3)),
+                child: Text(_isManual ? 'No personal configs yet' : 'No configs in this subscription', style: AppText.ui(12, FontWeight.w400, AppColors.text3)),
               ),
           ],
         ],
