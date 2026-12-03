@@ -37,6 +37,7 @@ import 'package:ir_net/ui/shield_widgets.dart';
 import 'package:ir_net/ui/speed_widgets.dart';
 import 'package:ir_net/ui/sections.dart';
 import 'package:ir_net/ui/theme.dart';
+import 'package:ir_net/ui/vpn_widgets.dart';
 import 'package:ir_net/usage_bloc.dart';
 import 'package:ir_net/utils/ip_enricher.dart';
 import 'package:ir_net/utils/file_delivery.dart';
@@ -1013,6 +1014,55 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(ConnectionSection), findsOneWidget);
+    await tearDownBlocs(tester);
+  });
+
+  testWidgets('clicking a sidebar item takes the gray focus highlight off one the keyboard focused', (tester) async {
+    await setUpBlocs(tester);
+    await pumpShell(tester, const Size(1100, 1000));
+    // A click takes focus off a focused item right after it (a zero timer).
+    Future<void> clickAt(Finder target) async {
+      await tester.tap(target, kind: PointerDeviceKind.mouse);
+      await tester.pump(const Duration(milliseconds: 1));
+      await settle(tester);
+    }
+    Future<void> click(String item) => clickAt(find.text(item).first);
+    // The sidebar item's own focus node (its InkWell's).
+    FocusNode item(String title) => Focus.of(tester.element(find.text(title).first));
+
+    await click('Data usage');
+    // Arrow keys and Tab move keyboard focus, onto sidebar items too.
+    item('Data usage').requestFocus();
+    await tester.pump();
+    expect(FocusManager.instance.highlightMode, FocusHighlightMode.traditional, reason: 'focus shows after mouse use');
+    expect(item('Data usage').hasPrimaryFocus, isTrue);
+
+    await click('Overview');
+    expect(find.byType(OverviewSection), findsOneWidget);
+    expect(item('Data usage').hasFocus, isFalse, reason: 'Data usage kept its gray focus highlight');
+    expect(item('Overview').hasFocus, isFalse);
+    // The shell still has focus, so its shortcuts work.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await settle(tester);
+    expect(find.byType(UsageSection), findsOneWidget);
+
+    // From the keyboard, Enter opens the focused item and focus stays on it.
+    item('VPN').requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await settle(tester);
+    expect(find.byType(VpnSection), findsOneWidget);
+    expect(item('VPN').hasPrimaryFocus, isTrue);
+
+    // A text field keeps its focus when clicked again (to move the caret).
+    await click('Site leaks');
+    await clickAt(find.byType(TextField));
+    final field = FocusManager.instance.primaryFocus;
+    expect(field?.context?.findAncestorStateOfType<EditableTextState>(), isNotNull);
+    await clickAt(find.byType(TextField));
+    expect(field!.hasPrimaryFocus, isTrue);
     await tearDownBlocs(tester);
   });
 

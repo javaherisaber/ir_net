@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -73,6 +75,9 @@ class _DesktopShellState extends State<_DesktopShell> {
   int _cursor = 0;
   int get _index => _history[_cursor];
 
+  /// Holds the history shortcuts; everything in the window is inside it.
+  final _scope = FocusScopeNode(debugLabel: 'Desktop shell');
+
   static const _navigation = MethodChannel('ir_net/desktop_navigation');
   static const _historyKeys = {
     SingleActivator(LogicalKeyboardKey.browserBack): -1,
@@ -101,7 +106,23 @@ class _DesktopShellState extends State<_DesktopShell> {
   @override
   void dispose() {
     if (PlatformUtils.isDesktop) _navigation.setMethodCallHandler(null);
+    _scope.dispose();
     super.dispose();
+  }
+
+  /// A mouse click takes keyboard focus off a button, sidebar item or row,
+  /// as in a browser. Clicking doesn't move focus in Flutter, so an item
+  /// that arrow keys or Tab had focused kept its gray highlight after
+  /// another one was clicked. A text field keeps its focus when clicked (a
+  /// click outside one already unfocuses it). It runs after the click, so a
+  /// widget that takes focus on the click keeps it.
+  void _dropKeyboardFocusOnClick() {
+    final focused = FocusManager.instance.primaryFocus;
+    if (focused == null || focused == _scope || !focused.ancestors.contains(_scope)) return;
+    if (focused.context?.findAncestorStateOfType<EditableTextState>() != null) return;
+    Timer.run(() {
+      if (mounted && focused.hasPrimaryFocus) focused.unfocus();
+    });
   }
 
   void _select(int index) {
@@ -196,12 +217,14 @@ class _DesktopShellState extends State<_DesktopShell> {
     );
     if (!PlatformUtils.isDesktop) return page;
     return FocusScope(
+      node: _scope,
       autofocus: true,
       onKeyEvent: _onNavigationKey,
       child: Listener(
         behavior: HitTestBehavior.translucent,
         onPointerDown: (event) {
           if (event.kind != PointerDeviceKind.mouse) return;
+          _dropKeyboardFocusOnClick();
           switch (event.buttons) {
             case kBackMouseButton: _moveInHistory(-1);
             case kForwardMouseButton: _moveInHistory(1);
