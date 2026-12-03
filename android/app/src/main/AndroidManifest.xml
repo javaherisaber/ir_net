@@ -92,6 +92,12 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- Firebase Analytics: the app logs its own screens (Home's tabs and
+             the screens over them, lib/utils/firebase.dart), not the one
+             Activity they all live in. -->
+        <meta-data
+            android:name="google_analytics_automatic_screen_reporting_enabled"
+            android:value="false" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

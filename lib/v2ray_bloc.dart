@@ -11,6 +11,7 @@ import 'package:rxdart/rxdart.dart';
 
 import 'v2ray/delay_tester.dart';
 import 'v2ray/geo_assets.dart';
+import 'utils/firebase.dart';
 import 'utils/notifier.dart';
 import 'v2ray/kill_switch.dart';
 import 'v2ray/linux_tunnel_setup.dart';
@@ -825,11 +826,23 @@ class V2rayBloc {
             ),
           ));
           _startWatching();
+          _logConnect(mode, auto: group != null, reconnect: reconnecting, ok: true);
         } catch (e) {
           _fail(targetId, targetName, e is VpnException ? e.message : e.toString());
+          _logConnect(mode, auto: group != null, reconnect: reconnecting, ok: false);
         }
         onConnectionChanged?.call();
         await _enforceKillSwitch();
+      });
+
+  /// Analytics (Android only): how and whether it connected, never which
+  /// server. [reconnect]: the automatic reconnect after the VPN dropped.
+  void _logConnect(VpnMode mode, {required bool auto, required bool reconnect, required bool ok}) =>
+      Analytics.event('vpn_connect', {
+        'mode': mode.name,
+        'server': auto ? 'auto' : 'single',
+        'reconnect': reconnect ? 1 : 0,
+        'result': ok ? 'ok' : 'failed',
       });
 
   void _fail(String? id, String? name, String error) {
@@ -852,6 +865,13 @@ class V2rayBloc {
           await engine.disconnect();
         } catch (e) {
           debugPrint('V2Ray: disconnect failed: $e');
+        }
+        final since = c.since;
+        if (c.isConnected) {
+          Analytics.event('vpn_disconnect', {
+            if (c.mode != null) 'mode': c.mode!.name,
+            if (since != null) 'minutes': DateTime.now().difference(since).inMinutes,
+          });
         }
         _emit(value.copyWith(connection: V2rayConnection.idle));
         onConnectionChanged?.call();

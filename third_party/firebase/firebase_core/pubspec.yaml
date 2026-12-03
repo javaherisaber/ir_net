@@ -1,0 +1,30 @@
+# firebase_core 5.1.0, Android only. See ../IRNET.md.
+name: firebase_core
+description: Flutter plugin for Firebase Core, enabling connecting to multiple
+  Firebase apps.
+homepage: https://firebase.google.com/docs/flutter/setup
+repository: https://github.com/firebase/flutterfire/tree/main/packages/firebase_core/firebase_core
+# Read by android/user-agent.gradle.
+version: 5.1.0
+publish_to: none
+
+environment:
+  sdk: '^3.6.0'
+  flutter: '>=3.27.0'
+
+dependencies:
+  firebase_core_platform_interface: ^8.1.1
+  # Not a platform of this copy, but _flutterfire_internals imports it when
+  # compiling for the web. Registering it only sets a Dart object; Firebase's
+  # JS loads only on Firebase.initializeApp, which the web build never calls.
+  firebase_core_web: ^4.1.0
+  flutter:
+    sdk: flutter
+  meta: ^1.8.0
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: io.flutter.plugins.firebase.core
+        pluginClass: FlutterFirebaseCorePlugin

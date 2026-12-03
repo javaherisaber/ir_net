@@ -8,6 +8,7 @@ import 'data/shared_preferences.dart';
 import 'speedtest/speed_engine.dart';
 import 'speedtest/speed_failure.dart';
 import 'speedtest/speed_server.dart';
+import 'utils/firebase.dart';
 
 enum SpeedPhase { idle, finding, ping, download, upload, done, failed, cancelled }
 
@@ -533,9 +534,11 @@ class SpeedTestBloc {
         connecting: false,
         status: () => null,
       ));
+      _log(s, 'done');
       await _record(s);
     } on SpeedTestCancelled {
       _emit(s.copyWith(phase: SpeedPhase.cancelled, live: () => null, connecting: false, status: () => null));
+      _log(s, 'cancelled');
     } catch (e) {
       final failure = e is _Failed ? e.failure : SpeedTestFailure.from(e, server: server, proxy: proxy, phase: phase);
       _emit(s = s.copyWith(
@@ -545,10 +548,28 @@ class SpeedTestBloc {
         connecting: false,
         status: () => null,
       ));
+      _log(s, 'failed', failedAt: phase);
       if (s.ping != null) await _record(s);
     } finally {
       if (identical(_run, token)) _run = null;
     }
+  }
+
+  /// Analytics (Android only): the outcome and what was measured, never the
+  /// server or an address. [failedAt]: the phase that failed.
+  static void _log(SpeedTestState s, String result, {String? failedAt}) {
+    double tenth(double v) => (v * 10).round() / 10;
+    Analytics.event('speed_test', {
+      'result': result,
+      if (s.server != null) 'server': s.server!.kind.name,
+      'auto': s.auto ? 1 : 0,
+      'proxied': s.proxy != null ? 1 : 0,
+      if (s.ping != null) 'ping_ms': s.ping!.round(),
+      if (s.download != null) 'download_mbps': tenth(s.download!),
+      if (s.upload != null) 'upload_mbps': tenth(s.upload!),
+      if (failedAt != null) 'failed_at': failedAt,
+      if (s.failure != null) 'error': s.failure!.title,
+    });
   }
 
   /// Servers to try, best first: speedtest.net's nearest by latency, with

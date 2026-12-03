@@ -1,0 +1,30 @@
+# firebase_crashlytics 6.0.1, Android only. See ../IRNET.md.
+name: firebase_crashlytics
+description:
+  Flutter plugin for Firebase Crashlytics. It reports uncaught errors to the
+  Firebase console.
+homepage: https://firebase.google.com/docs/crashlytics
+repository: https://github.com/firebase/flutterfire/tree/main/packages/firebase_crashlytics/firebase_crashlytics
+# Read by android/user-agent.gradle.
+version: 6.0.1
+publish_to: none
+
+environment:
+  sdk: '^3.6.0'
+  flutter: '>=3.27.0'
+
+dependencies:
+  # The app overrides it with ../firebase_core.
+  firebase_core: ^5.1.0
+  firebase_core_platform_interface: ^8.1.1
+  firebase_crashlytics_platform_interface: ^3.9.2
+  flutter:
+    sdk: flutter
+  stack_trace: ^1.10.0
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: io.flutter.plugins.firebase.crashlytics
+        pluginClass: FlutterFirebaseCrashlyticsPlugin

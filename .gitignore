@@ -64,3 +64,6 @@ nul
 /macos/Runner/Configs/Signing.xcconfig
 # Sentry native crash database, made in the folder the app is run from
 /.sentry-native/
+# Firebase's Android config (Analytics + Crashlytics), from the Firebase
+# console; builds without it have Firebase off
+/android/app/google-services.json

@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ir_net/main.dart';
 import 'package:ir_net/utils/file_delivery.dart';
+import 'package:ir_net/utils/firebase.dart';
 import 'package:ir_net/v2ray/app_list.dart';
 import 'package:ir_net/v2ray/qr_image.dart';
 import 'package:ir_net/v2ray/routing_rules.dart';
@@ -114,7 +115,11 @@ Future<void> runVpnImport(BuildContext context, VpnImport how) async {
       }
     case VpnImport.camera:
       text = await Navigator.of(context).push<String>(
-        MaterialPageRoute(builder: (_) => const QrScanScreen(), fullscreenDialog: true),
+        MaterialPageRoute(
+          settings: const RouteSettings(name: 'QR scan'),
+          builder: (_) => const QrScanScreen(),
+          fullscreenDialog: true,
+        ),
       );
       if (text == null) return;
     case VpnImport.image:
@@ -155,6 +160,14 @@ Future<void> runVpnImport(BuildContext context, VpnImport how) async {
   if (!context.mounted) return;
   _toast(context, 'Importing…');
   final result = await bloc.v2ray.importText(text, nameHint: nameHint);
+  Analytics.event('vpn_config_import', {
+    'source': how == VpnImport.wireGuardFile ? 'wireguard_file' : how.name,
+    'added': result.added,
+    'duplicates': result.duplicates,
+    'unsupported': result.unsupported,
+    'subscriptions': result.subscriptions.length,
+    'errors': result.errors.length,
+  });
   if (context.mounted) _toast(context, result.message);
 }
 

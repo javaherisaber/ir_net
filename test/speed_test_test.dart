@@ -15,6 +15,7 @@ import 'package:ir_net/speedtest/speed_engine.dart';
 import 'package:ir_net/speedtest/speed_failure.dart';
 import 'package:ir_net/speedtest/speed_math.dart';
 import 'package:ir_net/speedtest/speed_server.dart';
+import 'package:ir_net/utils/firebase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Short phases so the suite stays quick.
@@ -628,6 +629,9 @@ void main() {
     test('a whole test runs through the proxy: lowest-ping server, every phase, history', () async {
       final bloc = SpeedTestBloc(proxy: proxyAddress, via: () => 'VPN Frankfurt · Germany', engine: engine);
       addTearDown(bloc.dispose);
+      final events = <String, Map<String, Object>>{};
+      Analytics.debugLog = (name, parameters) => events[name] = parameters;
+      addTearDown(Analytics.debugReset);
       final phases = <SpeedPhase>[];
       final sub = bloc.state.listen((s) {
         if (phases.isEmpty || phases.last != s.phase) phases.add(s.phase);
@@ -674,6 +678,17 @@ void main() {
       final probes = bloc.serversValue.probes;
       expect(probes.first.server.sponsor, 'Fast Co');
       expect(probes.firstWhere((p) => p.server.sponsor == 'Broken Co').ok, isFalse);
+
+      // Analytics (Android only) gets the outcome, not the server or address.
+      final event = events['speed_test']!;
+      expect(event, containsPair('result', 'done'));
+      expect(event, containsPair('server', 'ookla'));
+      expect(event, containsPair('auto', 1));
+      expect(event, containsPair('proxied', 1));
+      expect(event['download_mbps'], greaterThan(0));
+      expect(event['upload_mbps'], greaterThan(0));
+      expect(event.keys, isNot(contains('failed_at')));
+      expect(event.toString(), isNot(contains('Fast Co')));
     });
 
     test('a server that fails before any data moves is swapped for the next', () async {
@@ -690,12 +705,20 @@ void main() {
     test('a server the user picked isn\'t swapped, and its failure is explained', () async {
       final bloc = SpeedTestBloc(proxy: proxyAddress, engine: engine);
       addTearDown(bloc.dispose);
+      final events = <Map<String, Object>>[];
+      Analytics.debugLog = (name, parameters) => events.add({'event': name, ...parameters});
+      addTearDown(Analytics.debugReset);
       await bloc.select(SpeedServer.fromOokla({'host': 'broken.irnet.invalid:8080', 'sponsor': 'Broken Co', 'id': '3'}));
       await bloc.start();
       final s = bloc.value;
       expect(s.phase, SpeedPhase.failed);
       expect(s.auto, isFalse);
       expect(s.failure!.title, 'Server error (500)');
+      expect(events.single, containsPair('event', 'speed_test'));
+      expect(events.single, containsPair('result', 'failed'));
+      expect(events.single, containsPair('auto', 0));
+      expect(events.single, containsPair('error', 'Server error (500)'));
+      expect(events.single, contains('failed_at'));
       expect(s.failure!.message, contains('Broken Co'));
       expect(bloc.historyValue, isEmpty, reason: 'nothing was measured');
       expect((await SharedPreferences.getInstance()).getString('speedTestServer'), contains('Broken Co'));

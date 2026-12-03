@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ir_net/main.dart';
 import 'package:ir_net/utils/app_info.dart';
+import 'package:ir_net/utils/firebase.dart';
 import 'package:ir_net/utils/platform.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -367,6 +368,12 @@ class _MobileShellState extends State<_MobileShell> {
   final _pages = PageController();
 
   @override
+  void initState() {
+    super.initState();
+    Analytics.tab(_mobileTabs[_index].label);
+  }
+
+  @override
   void dispose() {
     _pages.dispose();
     super.dispose();
@@ -387,13 +394,18 @@ class _MobileShellState extends State<_MobileShell> {
 
   void _openConnection() {
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const _MobileConnectionScreen()),
+      MaterialPageRoute(
+        settings: const RouteSettings(name: 'Connection'),
+        builder: (_) => const _MobileConnectionScreen(),
+      ),
     );
   }
 
   /// A section without a tab, as its own screen over Home.
   void _openSection(String title, Widget body, {Widget? trailing}) {
     Navigator.of(context).push(MaterialPageRoute(
+      // The screen's name in Analytics.
+      settings: RouteSettings(name: title),
       builder: (context) => Scaffold(
         body: SafeArea(
           child: _page(title, body, trailing: trailing, onBack: () => Navigator.of(context).pop()),
@@ -415,7 +427,10 @@ class _MobileShellState extends State<_MobileShell> {
           bottom: false,
           child: PageView(
             controller: _pages,
-            onPageChanged: (i) => setState(() => _index = i),
+            onPageChanged: (i) {
+              setState(() => _index = i);
+              Analytics.tab(_mobileTabs[i].label);
+            },
             children: [
               for (final page in [
                 _homeTab(),

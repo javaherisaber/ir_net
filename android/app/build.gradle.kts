@@ -6,6 +6,18 @@ plugins {
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+    id("com.google.gms.google-services") apply false
+    id("com.google.firebase.crashlytics") apply false
+}
+
+// Firebase (Analytics + Crashlytics, lib/utils/firebase.dart) is on only when
+// google-services.json from the Firebase console is here. It's git-ignored;
+// without it the app still builds and Firebase stays off.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+    // Also uploads R8's mapping file on release builds, so Java/Kotlin
+    // crashes read deobfuscated.
+    apply(plugin = "com.google.firebase.crashlytics")
 }
 
 // Release signing config is read from android/key.properties when present.

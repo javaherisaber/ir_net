@@ -61,6 +61,20 @@ dependencies:
   geolocator_linux: ^0.2.0
   flutter_timezone: ^5.0.0
   web: ^1.1.1
+  # Firebase Analytics + Crashlytics, Android only (lib/utils/firebase.dart).
+  # Copies with only the Dart and Android parts, so the other platforms build
+  # as before (see third_party/firebase/IRNET.md).
+  firebase_core:
+    path: third_party/firebase/firebase_core
+  firebase_analytics:
+    path: third_party/firebase/firebase_analytics
+  firebase_crashlytics:
+    path: third_party/firebase/firebase_crashlytics
+
+dependency_overrides:
+  # The Firebase platform interfaces ask for firebase_core from pub.dev.
+  firebase_core:
+    path: third_party/firebase/firebase_core
 
 dev_dependencies:
   sentry_dart_plugin: ^3.2.0

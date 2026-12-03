@@ -16,6 +16,7 @@ import 'package:windows_single_instance/windows_single_instance.dart';
 import 'app.dart';
 import 'bloc.dart';
 import 'utils/app_info.dart';
+import 'utils/firebase.dart';
 import 'utils/macos_migration.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
 
@@ -33,6 +34,8 @@ void main() async {
   }
   await initSharedPreferences();
   await AppInfo.load();
+  // Android only. Before Sentry, which wraps the Crashlytics error handlers.
+  await AppFirebase.init();
   await initSentry();
   bloc.initialize();
 }
