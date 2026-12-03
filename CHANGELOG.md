@@ -1,3 +1,6 @@
+# 2.2.1
+- [windows][macOS][linux] fix a sidebar item keeping a gray highlight after you clicked another one
+
 # 2.2.0
 - [windows][macOS][linux][android] add a "Where it breaks" card to Network quality that tells whether the Wi-Fi or LAN, the internet line or the VPN is to blame when the connection is down or poor, with IRNet's VPN or any other VPN app
 - [android] fix Call quality saying "No microphone found" and never asking for the microphone

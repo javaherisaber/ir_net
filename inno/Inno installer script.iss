@@ -2,7 +2,7 @@
 ; SEE THE DOCUMENTATION FOR DETAILS ON CREATING INNO SETUP SCRIPT FILES!
 
 #define MyAppName "IRNet"
-#define MyAppVersion "2.2.0"
+#define MyAppVersion "2.2.1"
 #define MyAppPublisher "BuildToApp, Inc."
 #define MyAppURL "https://www.buildtoapp.com/"
 #define MyAppExeName "ir_net.exe"
@@ -31,7 +31,7 @@ DisableProgramGroupPage=yes
 LicenseFile=installer license.txt
 ; Uncomment the following line to run in non administrative install mode (install for current user only.)
 ;PrivilegesRequired=lowest
-OutputBaseFilename=IRNet_windows_setup_2.2.0
+OutputBaseFilename=IRNet_windows_setup_2.2.1
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
