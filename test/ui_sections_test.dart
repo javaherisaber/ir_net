@@ -14,6 +14,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ir_net/data/app_database.dart';
+import 'package:ir_net/data/known_service.dart';
+import 'package:ir_net/data/leak_item.dart';
 import 'package:ir_net/data/quality.dart';
 import 'package:ir_net/data/quality_store.dart';
 import 'package:ir_net/data/shared_preferences.dart';
@@ -39,6 +41,7 @@ import 'package:ir_net/utils/image_clipboard.dart';
 import 'package:ir_net/utils/ip_tools.dart';
 import 'package:ir_net/utils/quality_monitor.dart';
 import 'package:ir_net/utils/quality_report_pdf.dart';
+import 'package:ir_net/utils/service_checker.dart';
 import 'package:ir_net/utils/time_utils.dart';
 import 'package:ir_net/utils/usage_collectors.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -158,6 +161,27 @@ Future<void> _shot(WidgetTester tester, String name) async {
     await Directory(dir).create(recursive: true);
     await File('$dir/$name.png').writeAsBytes(bytes!.buffer.asUint8List());
   });
+}
+
+/// Claude refuses, seen from Iran; the other services accept.
+class _ScriptedServices extends ServiceChecker {
+  int calls = 0;
+
+  @override
+  Future<ServiceStatus> check(KnownService service, {String? proxy}) async {
+    calls++;
+    final blocked = service.id == 'claude';
+    return ServiceStatus(service,
+        seen: service.traceUrl == null
+            ? null
+            : (blocked ? const SeenFrom('2.179.164.204', 'IR') : const SeenFrom('45.76.91.5', 'DE')),
+        probes: [
+          for (final (i, probe) in service.probes.indexed)
+            blocked
+                ? ProbeResult(probe, ServiceState.blocked, failure: LeakFailure.refused('Claude', 'HTTP 403'))
+                : ProbeResult(probe, ServiceState.available, ms: 120 + 37 * i),
+        ]);
+  }
 }
 
 void main() {
@@ -723,6 +747,56 @@ void main() {
     expect(popScope.canPop, isTrue);
 
     await tester.pumpWidget(const SizedBox());
+    await tearDownBlocs(tester);
+  });
+
+  testWidgets('Site leaks: well-known services above the monitored sites; Overview and phone count both',
+      (tester) async {
+    await setUpBlocs(tester);
+    final previous = bloc.services;
+    addTearDown(() => bloc.services = previous);
+    final checker = _ScriptedServices();
+    bloc.services = ServiceMonitor(proxy: () => null, checker: checker);
+    await pumpShell(tester, const Size(1100, 1000));
+    await settle(tester);
+    expect(find.text('Checking services…'), findsOneWidget, reason: 'nothing checked yet');
+
+    // Opening the section checks the services.
+    await tester.tap(find.text('Site leaks').first);
+    await settle(tester);
+    expect(checker.calls, 4);
+    expect(find.text('WELL-KNOWN SERVICES'), findsOneWidget);
+    expect(find.text('3 of 4 available'), findsOneWidget);
+    expect(find.text('Seen from Iran'), findsOneWidget);
+    expect(find.text('MONITORED SITES'), findsOneWidget);
+    expect(tester.getRect(find.text('WELL-KNOWN SERVICES')).top,
+        lessThan(tester.getRect(find.text('MONITORED SITES')).top));
+    await _shot(tester, 'leaks_desktop');
+
+    await tester.tap(find.text('Check now'));
+    await settle(tester);
+    expect(checker.calls, 8, reason: '"Check now" doesn\'t wait for the interval');
+
+    // The Overview tile counts the services and names the one that's blocked.
+    await tester.tap(find.byTooltip('Back to Overview'));
+    await settle(tester);
+    expect(find.text('/ 4 OK'), findsOneWidget);
+    expect(find.text('Claude blocked · review'), findsOneWidget);
+
+    // Phone: the screen's pill counts them too. (The same const AppShell
+    // wouldn't rebuild into the phone shell, so unmount the desktop one.)
+    await tester.pumpWidget(const SizedBox());
+    AppShell.mobileOverride = true;
+    addTearDown(() => AppShell.mobileOverride = null);
+    await pumpShell(tester, const Size(390, 844));
+    await settle(tester);
+    await tester.tap(find.text('Site leaks').first);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    await settle(tester);
+    expect(find.text('3 / 4 OK'), findsOneWidget);
+    await _shot(tester, 'leaks_phone');
     await tearDownBlocs(tester);
   });
 

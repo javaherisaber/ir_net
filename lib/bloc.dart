@@ -14,6 +14,7 @@ import 'package:ir_net/data/shared_preferences.dart';
 import 'package:ir_net/utils/cmd.dart';
 import 'package:ir_net/utils/leak_checker.dart';
 import 'package:ir_net/utils/local_network.dart';
+import 'package:ir_net/utils/service_checker.dart';
 import 'package:ir_net/utils/update_checker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:ir_net/utils/app_info.dart';
@@ -130,6 +131,28 @@ class AppBloc with AppSystemTray {
   /// Per-app / per-destination traffic.
   UsageBloc get usage => _usage ??= UsageBloc(httpClient: () => _client);
 
+  ServiceMonitor? _services;
+
+  /// Whether Gemini, Claude, ChatGPT and Firebase & Google services accept
+  /// where IRNet's traffic appears to come from (Site leaks).
+  ServiceMonitor get services =>
+      _services ??= ServiceMonitor(proxy: () => _effectiveProxy, onLeakChanged: _updateCountryTrayIcon);
+
+  @visibleForTesting
+  set services(ServiceMonitor value) => _services = value;
+
+  /// A phone with IRNet in the background: nothing shows the services'
+  /// status there (no tray), so they aren't checked.
+  bool _inBackground = false;
+
+  /// Checks the well-known services unless the last check is younger than
+  /// [maxAge] (their monitor's interval by default; zero when the route may
+  /// have just changed).
+  void _checkServices([Duration? maxAge]) {
+    if (kIsWeb || _inBackground) return; // The web can't: it needs native sockets.
+    unawaited(services.check(maxAge: maxAge));
+  }
+
   @visibleForTesting
   set usage(UsageBloc value) => _usage = value;
 
@@ -168,8 +191,17 @@ class AppBloc with AppSystemTray {
     speed.initialize();
     unawaited(speed.checkPing());
     if (kIsWeb || Platform.isAndroid || Platform.isIOS) {
-      void lifecycle(AppLifecycleState state) => shield.setBackground(
-          state == AppLifecycleState.hidden || state == AppLifecycleState.paused || state == AppLifecycleState.detached);
+      void lifecycle(AppLifecycleState state) {
+        final background = state == AppLifecycleState.hidden ||
+            state == AppLifecycleState.paused ||
+            state == AppLifecycleState.detached;
+        shield.setBackground(background);
+        final wasInBackground = _inBackground;
+        _inBackground = background;
+        // Back in front: the services' last check may be old.
+        if (wasInBackground && !background) _checkServices();
+      }
+
       _shieldLifecycle = AppLifecycleListener(onStateChange: lifecycle);
       final current = WidgetsBinding.instance.lifecycleState;
       if (current != null) lifecycle(current);
@@ -285,6 +317,7 @@ class AppBloc with AppSystemTray {
 
   void _verifyLeakedSites() async {
     if (kIsWeb) return; // The monitored-site checker needs native sockets.
+    _checkServices();
     _foundALeakedSite = false;
     _updateCountryTrayIcon();
     final checklist = _leakChecklist.valueOrNull;
@@ -346,6 +379,7 @@ class AppBloc with AppSystemTray {
       } else {
         await _checkProxySettings();
         _checkIpLocation();
+        _checkServices(Duration.zero);
         _verifyLeakedSites();
         unawaited(speed.checkPing());
       }
@@ -417,6 +451,8 @@ class AppBloc with AppSystemTray {
   }
 
   void _applyIpLookup(dynamic json, {required String? shieldToken}) {
+    final previous = _ipLookupResult.valueOrNull;
+    final previousIp = previous is Map ? previous['query'] : null;
     final lat = json['lat'], lon = json['lon'];
     if (lat is num && lon is num) {
       _latLng.sink.add(LatLng(lat.toDouble(), lon.toDouble()));
@@ -427,6 +463,11 @@ class AppBloc with AppSystemTray {
     _ipLookupResult.value = json;
     quality.onIpLookup(json);
     _updateCountryTrayIcon();
+    // Another exit (an Auto group switched servers, say) may be one a service
+    // refuses. A VPN change has just checked them already.
+    if (previousIp != null && json is Map && json['query'] != previousIp) {
+      _checkServices(const Duration(seconds: 15));
+    }
   }
 
   /// On Android the lookup runs natively (IpMonitor.kt), which keeps the
@@ -621,6 +662,7 @@ class AppBloc with AppSystemTray {
 
   void _handleRefresh() async {
     await _checkProxySettings();
+    _checkServices(Duration.zero);
     _loginKerio(false);
     // The Home tile's ping, on its own (no speed test).
     unawaited(speed.checkPing());
@@ -638,13 +680,14 @@ class AppBloc with AppSystemTray {
     final country = json['country'];
     final countryCode = json['countryCode'];
     bool isIran = country == 'Iran';
+    final leaked = _foundALeakedSite || (!kIsWeb && services.leaking);
     var tooltip = '';
-    if (_foundALeakedSite) {
+    if (leaked) {
       tooltip = 'IRNet: $country (Leaked!)';
     } else {
       tooltip = 'IRNet: $country';
     }
-    updateIconWhenCountryLoaded(_foundALeakedSite, isIran, countryCode, tooltip);
+    updateIconWhenCountryLoaded(leaked, isIran, countryCode, tooltip);
     debugPrint('Country => $country');
   }
 

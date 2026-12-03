@@ -120,6 +120,24 @@ class LeakFailure {
   factory LeakFailure.filtered(Uri location) => LeakFailure(LeakFailureKind.filtered, 'Filtered',
       'You were sent to Iran\'s filtering page, so this site isn\'t going through the VPN.', 'Redirected to $location');
 
+  /// A well-known service refused the request. [region]: its answer names
+  /// the location (sanctions or region locks); otherwise it only refused this
+  /// address.
+  factory LeakFailure.refused(String service, String detail, {bool region = true}) => region
+      ? LeakFailure(LeakFailureKind.blocked, 'Blocked for your location',
+          '$service refuses where you appear to be. Its traffic may be skipping the VPN, or the VPN exits in a '
+              'country $service doesn\'t serve.',
+          detail)
+      : LeakFailure(LeakFailureKind.blocked, 'Refused',
+          '$service refused this connection. It may not serve where you appear to be, or it distrusts the address '
+              'you\'re using.',
+          detail);
+
+  /// A service behind Cloudflare sees an Iranian address.
+  factory LeakFailure.seenFromIran(String service, String ip) => LeakFailure(LeakFailureKind.blocked,
+      'Seen from Iran', '$service sees your Iranian address, so its traffic isn\'t going through the VPN.',
+      'Cloudflare\'s trace for $service: ip=$ip loc=IR');
+
   static bool isFilterPage(Uri location) {
     final host = location.host.toLowerCase();
     return host.startsWith('10.10.34.') || host == 'peyvandha.ir' || host.endsWith('.peyvandha.ir');

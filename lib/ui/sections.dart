@@ -104,28 +104,90 @@ class LeakSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (kIsWeb) return const Text('Site reachability checks are available in the desktop and mobile apps.');
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return ReloadOnMount(
+      // Opening the section re-checks services whose result is older than this.
+      onReload: () => bloc.services.check(maxAge: const Duration(seconds: 30)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
+            children: [
+              Overline('Well-known services'),
+              Spacer(),
+              _ServicesAvailableLabel(),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ServiceLeakList(compact: compact),
+          const SizedBox(height: 4),
+          const _ServicesFootnote(),
+          const SizedBox(height: 26),
+          LeakInputBar(buttonLabel: compact ? null : 'Add site'),
+          const SizedBox(height: 14),
+          const Row(
+            children: [
+              Overline('Monitored sites'),
+              Spacer(),
+              _LeakReachableLabel(),
+            ],
+          ),
+          const SizedBox(height: 12),
+          LeakList(compact: compact),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              const Icon(Icons.refresh, size: 12, color: AppColors.text3),
+              const SizedBox(width: 7),
+              Text('Re-checked automatically every 20s',
+                  style: AppText.ui(11, FontWeight.w400, AppColors.text3)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ServicesAvailableLabel extends StatelessWidget {
+  const _ServicesAvailableLabel();
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder(
+      stream: bloc.services.statuses,
+      initialData: bloc.services.value,
+      builder: (context, snapshot) {
+        final counts = LeakCounts.from(const [], snapshot.data ?? const []);
+        return Text('${counts.reachable} of ${counts.total} available',
+            style: AppText.ui(11, FontWeight.w500, AppColors.text3));
+      },
+    );
+  }
+}
+
+/// When services are checked, and a way to check them now.
+class _ServicesFootnote extends StatelessWidget {
+  const _ServicesFootnote();
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        LeakInputBar(buttonLabel: compact ? null : 'Add site'),
-        const SizedBox(height: 14),
-        const Row(
-          children: [
-            Overline('Monitored sites'),
-            Spacer(),
-            _LeakReachableLabel(),
-          ],
+        const Padding(
+          padding: EdgeInsets.only(top: 2),
+          child: Icon(Icons.refresh, size: 12, color: AppColors.text3),
         ),
-        const SizedBox(height: 12),
-        LeakList(compact: compact),
-        const SizedBox(height: 4),
-        Row(
-          children: [
-            const Icon(Icons.refresh, size: 12, color: AppColors.text3),
-            const SizedBox(width: 7),
-            Text('Re-checked automatically every 20s',
-                style: AppText.ui(11, FontWeight.w400, AppColors.text3)),
-          ],
+        const SizedBox(width: 7),
+        Expanded(
+          child: Text('Checked every 2 minutes, and right away when the VPN or network changes',
+              style: AppText.ui(11, FontWeight.w400, AppColors.text3)),
+        ),
+        const SizedBox(width: 12),
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => bloc.services.check(maxAge: Duration.zero),
+          child: Text('Check now', style: AppText.ui(11, FontWeight.w600, AppColors.accent)),
         ),
       ],
     );

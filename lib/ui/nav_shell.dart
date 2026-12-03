@@ -594,10 +594,9 @@ class _LeakOkPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder(
-      stream: bloc.leakChecklist,
-      builder: (context, snapshot) {
-        final counts = LeakCounts.from(snapshot.data ?? const []);
+    return LeakStatusBuilder(
+      builder: (context, sites, services) {
+        final counts = LeakCounts.from(sites, services);
         final allOk = counts.unreachable == 0 && counts.total > 0;
         return Pill(
           label: '${counts.reachable} / ${counts.total} OK',
