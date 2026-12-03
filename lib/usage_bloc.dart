@@ -167,6 +167,11 @@ class UsageBloc {
   Future<void> initialize() async {
     if (_initialized) return;
     _initialized = true;
+    // Include / Exclude VPN transport, as chosen last time.
+    final includeVpnTransport = await AppSharedPreferences.usageIncludeVpnTransport;
+    if (includeVpnTransport != _filter.value.includeVpnTransport) {
+      _filter.value = _filter.value.copyWith(includeVpnTransport: includeVpnTransport);
+    }
     final unsupported = usageUnsupportedReason();
     if (unsupported != null) {
       _setStatus(UsageCollectorState.unsupported, message: unsupported);
@@ -354,8 +359,11 @@ class UsageBloc {
     _setFilter(_filter.value.copyWith(filters: filters));
   }
 
-  void setIncludeVpnTransport(bool include) =>
-      _setFilter(_filter.value.copyWith(includeVpnTransport: include));
+  /// Counts VPN transport in the totals, or not; kept for the next launch.
+  void setIncludeVpnTransport(bool include) {
+    _setFilter(_filter.value.copyWith(includeVpnTransport: include));
+    unawaited(AppSharedPreferences.setUsageIncludeVpnTransport(include));
+  }
 
   void _setFilter(UsageFilter filter) {
     _filter.value = filter;

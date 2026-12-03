@@ -284,6 +284,40 @@ void main() {
       await usage.dispose();
     });
 
+    test('the Include / Exclude VPN transport choice is kept for the next launch', () async {
+      SharedPreferences.setMockInitialValues({});
+      UsageBloc launch() => UsageBloc(
+            httpClient: () => throw UnimplementedError(),
+            collectorFactory: FakeCollector.new,
+            database: () async => db,
+            lookup: (_) async => const IpBatchResult([]),
+            reverse: null,
+          );
+
+      var usage = launch();
+      await usage.initialize();
+      expect((await usage.filter.first).includeVpnTransport, isFalse, reason: 'excluded by default');
+      usage.setIncludeVpnTransport(true);
+      await pumpEventQueue();
+      expect((await SharedPreferences.getInstance()).getBool('usageIncludeVpnTransport'), isTrue);
+      await usage.dispose();
+
+      // A new launch opens Data usage with the choice made last time.
+      AppSharedPreferences.resetCache();
+      usage = launch();
+      await usage.initialize();
+      expect((await usage.filter.first).includeVpnTransport, isTrue);
+      usage.setIncludeVpnTransport(false);
+      await pumpEventQueue();
+      await usage.dispose();
+
+      AppSharedPreferences.resetCache();
+      usage = launch();
+      await usage.initialize();
+      expect((await usage.filter.first).includeVpnTransport, isFalse);
+      await usage.dispose();
+    });
+
     test('a failing collector reports its error', () async {
       SharedPreferences.setMockInitialValues({});
       final collector = FakeCollector();

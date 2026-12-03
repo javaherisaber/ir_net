@@ -157,6 +157,16 @@ class AppSharedPreferences {
     (await _preference).setBool(_keyUsageLookups, value);
   }
 
+  /// Whether Data usage counts VPN transport in its totals: the Include /
+  /// Exclude choice on its VPN note. Excluded unless chosen.
+  static Future<bool> get usageIncludeVpnTransport async {
+    return (await _preference).getBool(_keyUsageIncludeVpnTransport) ?? false;
+  }
+
+  static Future<void> setUsageIncludeVpnTransport(bool value) async {
+    await (await _preference).setBool(_keyUsageIncludeVpnTransport, value);
+  }
+
   /// Up to where the stored usage already matches the OS's own per-app
   /// record (milliseconds since epoch); null before the first sync.
   static Future<int?> get usageHistoryFrom async {
@@ -231,6 +241,7 @@ class AppSharedPreferences {
   static const _keyQualityInterval = 'qualityInterval';
   static const _keyUsageTracking = 'usageTracking';
   static const _keyUsageLookups = 'usageLookups';
+  static const _keyUsageIncludeVpnTransport = 'usageIncludeVpnTransport';
   static const _keyUsageHistoryFrom = 'usageHistoryFrom';
   static const _keyUsageHistoryFormat = 'usageHistoryFormat';
   static const _keySpeedTestHistory = 'speedTestHistory';
