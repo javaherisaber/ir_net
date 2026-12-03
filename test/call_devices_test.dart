@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_soloud/flutter_soloud.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ir_net/call_devices_bloc.dart';
@@ -335,5 +337,35 @@ void main() {
         ['1 Speakers (Realtek Audio) (default)'],
       );
     });
+  });
+
+  group('phone audio', () {
+    const media = MethodChannel('ir_net/media');
+
+    tearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(media, null);
+    });
+
+    // miniaudio's Android backend only reports a microphone it can open,
+    // which Android refuses before the permission is asked for (on opening
+    // the microphone): the list came back empty, "No microphone found".
+    for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+      test('${platform.name} lists its audio route, with nothing opened and no permission asked', () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        debugDefaultTargetPlatformOverride = platform;
+        final calls = <String>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(media, (call) async {
+          calls.add(call.method);
+          return call.method == 'audioRoute' ? {'input': 'Headset microphone', 'output': 'Phone speaker'} : null;
+        });
+        final audio = MiniaudioDeviceAudio();
+        String show(MediaDevice d) => '${d.id} ${d.name}${d.isDefault ? ' (default)' : ''}';
+
+        expect((await audio.microphones()).map(show), ['${MediaDevice.systemRoute} Headset microphone (default)']);
+        expect((await audio.speakers()).map(show), ['${MediaDevice.systemRoute} Phone speaker (default)']);
+        expect(calls, ['audioRoute', 'audioRoute']);
+      });
+    }
   });
 }

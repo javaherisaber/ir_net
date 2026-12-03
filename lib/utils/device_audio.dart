@@ -74,9 +74,10 @@ abstract class DeviceAudio {
 }
 
 /// [DeviceAudio] over miniaudio: flutter_recorder captures, flutter_soloud
-/// plays. Both list every device the system has (CoreAudio, WASAPI, ALSA /
-/// PulseAudio); phones get one default device per direction, which follows
-/// the system's route (headset, Bluetooth, built-in).
+/// plays. On desktops both list every device the system has (CoreAudio,
+/// WASAPI, ALSA / PulseAudio). Phones aren't listed through them: they get
+/// one device per direction, the system's route (headset, Bluetooth,
+/// built-in).
 class MiniaudioDeviceAudio implements DeviceAudio {
   MiniaudioDeviceAudio({MediaAccess access = const MediaAccess()}) : _access = access;
 
@@ -102,16 +103,21 @@ class MiniaudioDeviceAudio implements DeviceAudio {
   @override
   Future<List<MediaDevice>> microphones() async {
     if (unsupportedReason != null) return const [];
+    // Not through miniaudio on phones. Its Android backend has no device
+    // list and reports a microphone only if a recording stream opens, which
+    // Android refuses until IRNet has the microphone permission. That is
+    // asked for when the check opens the microphone, so the list stayed
+    // empty ("No microphone found") and nothing ever asked. With the
+    // permission, the probe would turn the microphone on at every refresh.
+    if (_phone) {
+      return [_routeDevice(DeviceKind.microphone, (await _access.audioRoute()).input ?? 'Phone microphone')];
+    }
     final List<CaptureDevice> list;
     try {
       list = await listCaptureDevices();
     } catch (e) {
       debugPrint('Listing microphones failed: $e');
       return const [];
-    }
-    if (_phone) {
-      if (list.isEmpty) return const [];
-      return [_routeDevice(DeviceKind.microphone, (await _access.audioRoute()).input ?? 'Phone microphone')];
     }
     return [
       for (final d in list)
@@ -132,16 +138,17 @@ class MiniaudioDeviceAudio implements DeviceAudio {
   @override
   Future<List<MediaDevice>> speakers() async {
     if (unsupportedReason != null) return const [];
+    // Phones: the route, without miniaudio's probe, which opens and closes a
+    // playback and a recording stream on every refresh (see [microphones]).
+    if (_phone) {
+      return [_routeDevice(DeviceKind.speaker, (await _access.audioRoute()).output ?? 'Phone speaker')];
+    }
     final List<PlaybackDevice?> slots;
     try {
       slots = await listPlaybackDevices();
     } catch (e) {
       debugPrint('Listing speakers failed: $e');
       return const [];
-    }
-    if (_phone) {
-      if (slots.isEmpty) return const [];
-      return [_routeDevice(DeviceKind.speaker, (await _access.audioRoute()).output ?? 'Phone speaker')];
     }
     return mergeOutputs(slots, await _access.outputs());
   }
