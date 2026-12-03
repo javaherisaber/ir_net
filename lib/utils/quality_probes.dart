@@ -45,6 +45,39 @@ Uint8List buildStunBindingRequest(Uint8List transactionId) {
   return bytes;
 }
 
+/// The public address a STUN Binding success response says the request came
+/// from (XOR-MAPPED-ADDRESS, else MAPPED-ADDRESS), or null.
+InternetAddress? stunMappedAddress(Uint8List data) {
+  if (stunResponseTransactionId(data) == null) return null;
+  final view = ByteData.sublistView(data);
+  final end = 20 + view.getUint16(2);
+  InternetAddress? plain;
+  var i = 20;
+  while (i + 4 <= end) {
+    final type = view.getUint16(i);
+    final length = view.getUint16(i + 2);
+    final value = i + 4;
+    if (value + length > end) break;
+    if ((type == 0x0020 || type == 0x0001) && length >= 8) {
+      final family = data[value + 1];
+      final size = family == 0x01 ? 4 : (family == 0x02 ? 16 : 0);
+      if (size > 0 && length >= 4 + size) {
+        final raw = Uint8List.fromList(data.sublist(value + 4, value + 4 + size));
+        if (type == 0x0020) {
+          // XOR with the magic cookie, then (IPv6) the transaction id.
+          for (var k = 0; k < size; k++) {
+            raw[k] ^= data[4 + k];
+          }
+          return InternetAddress.fromRawAddress(raw);
+        }
+        plain ??= InternetAddress.fromRawAddress(raw);
+      }
+    }
+    i = value + ((length + 3) & ~3);
+  }
+  return plain;
+}
+
 /// Transaction id of a STUN Binding success/error response, or null when
 /// [data] is anything else.
 Uint8List? stunResponseTransactionId(Uint8List data) {
@@ -89,11 +122,21 @@ class StunProber implements RttProber {
     this.socks,
     HostLookup? lookup,
     Random? random,
+    this.bindSocket,
   })  : _lookup = lookup ?? _lookupIPv4,
         _random = random ?? Random.secure();
 
   final List<StunTarget> targets;
   final Duration timeout;
+
+  /// Opens the UDP socket probes leave from. By default it listens on every
+  /// address and follows the system's routes, VPN included; Network
+  /// quality's path check ties it to Wi-Fi / Ethernet instead.
+  final Future<RawDatagramSocket> Function()? bindSocket;
+
+  /// The public address the latest STUN reply saw the probes come from.
+  InternetAddress? get mappedAddress => _mapped;
+  InternetAddress? _mapped;
 
   /// Current SOCKS5 proxy ("host:port") for UDP, if any (read before each
   /// probe).
@@ -221,7 +264,7 @@ class StunProber implements RttProber {
       final any = target.type == InternetAddressType.IPv6
           ? InternetAddress.anyIPv6
           : InternetAddress.anyIPv4;
-      final socket = await RawDatagramSocket.bind(any, 0);
+      final socket = bindSocket != null ? await bindSocket!() : await RawDatagramSocket.bind(any, 0);
       socket.listen(
         (event) {
           if (event != RawSocketEvent.read) return;
@@ -245,6 +288,7 @@ class StunProber implements RttProber {
     final entry = _pending[_key(id)];
     if (entry == null || entry.done.isCompleted) return;
     entry.done.complete(entry.watch.elapsedMicroseconds / 1000);
+    _mapped = stunMappedAddress(data) ?? _mapped;
   }
 
   static String _key(Uint8List id) => id.join(',');

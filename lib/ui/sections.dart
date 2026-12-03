@@ -13,6 +13,7 @@ import 'connection_widgets.dart';
 import 'contact_widgets.dart';
 import 'export_widgets.dart';
 import 'leak_widgets.dart';
+import 'path_widgets.dart';
 import 'quality_widgets.dart';
 import 'shield_widgets.dart';
 import 'speed_widgets.dart';
@@ -293,6 +294,7 @@ class QualitySection extends StatefulWidget {
 class _QualitySectionState extends State<QualitySection> {
   // The cards "Copy screenshot" puts in its image.
   final _liveCard = GlobalKey();
+  final _pathCard = GlobalKey();
   final _historyCard = GlobalKey();
 
   @override
@@ -305,11 +307,15 @@ class _QualitySectionState extends State<QualitySection> {
           if (QualityBloc.isSupported) ...[
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
-              children: [QualityScreenshotButton(cards: [_liveCard, _historyCard])],
+              children: [QualityScreenshotButton(cards: [_liveCard, _pathCard, _historyCard])],
             ),
             const SizedBox(height: 12),
           ],
           RepaintBoundary(key: _liveCard, child: QualityLiveCard(compact: widget.compact)),
+          if (bloc.quality.path != null) ...[
+            const SizedBox(height: 14),
+            RepaintBoundary(key: _pathCard, child: PathCheckCard(compact: widget.compact)),
+          ],
           const SizedBox(height: 18),
           const QualityFilterBar(),
           const SizedBox(height: 12),

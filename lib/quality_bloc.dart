@@ -5,12 +5,15 @@ import 'package:rxdart/rxdart.dart';
 
 import 'data/app_database.dart';
 import 'data/call_quality.dart';
+import 'data/path_check.dart';
 import 'data/quality.dart';
 import 'data/quality_report.dart';
 import 'data/quality_store.dart';
 import 'data/shared_preferences.dart';
 import 'utils/call_monitor.dart';
 import 'utils/call_tester.dart';
+import 'utils/path_monitor.dart';
+import 'utils/physical_link.dart';
 import 'utils/quality_monitor.dart';
 import 'utils/quality_probes.dart';
 import 'utils/time_utils.dart';
@@ -61,6 +64,52 @@ class QualityLive {
 
   static const liveWindow = Duration(minutes: 2);
   static const chartWindow = Duration(minutes: 5);
+}
+
+/// What Network quality's "Where it breaks" card shows.
+class PathState {
+  const PathState({
+    this.supported = false,
+    this.running = false,
+    this.paused = false,
+    this.linkKnown = false,
+    this.link,
+    this.check,
+    this.viaVpn = false,
+    this.vpnName,
+    this.tunnelName,
+  });
+
+  /// The platform can tie probes to Wi-Fi / Ethernet (not the web or iOS).
+  final bool supported;
+
+  /// Probing now (Network quality is on and the card is on screen).
+  final bool running;
+
+  /// Held while IRNet is in the background on a phone.
+  final bool paused;
+
+  /// The link has been looked up at least once.
+  final bool linkKnown;
+
+  /// The Wi-Fi, Ethernet or mobile link under any VPN.
+  final PhysicalLink? link;
+
+  /// The hops and the verdict; null until the link is known.
+  final PathCheck? check;
+
+  /// A VPN (IRNet's, another app's tunnel) or a proxy carries the traffic.
+  final bool viaVpn;
+
+  /// The VPN's name, when known: IRNet's profile, or another app's
+  /// service on macOS ("V2Box").
+  final String? vpnName;
+
+  /// The tunnel interface another app's VPN uses ("utun4", "wg0").
+  final String? tunnelName;
+
+  /// macOS: a system proxy that IRNet's checks don't go through.
+  String? get systemProxy => link?.systemProxy;
 }
 
 class QualityFilter {
@@ -141,6 +190,9 @@ class QualityBloc {
   /// proxy). [udpProxy]: a SOCKS5 proxy that carries UDP the way the other
   /// apps' UDP goes (Android Tunnel mode); without one, UDP isn't measured
   /// while [proxy] is set, since it would bypass the proxy.
+  ///
+  /// [path] checks the router and the line around any VPN ("Where it
+  /// breaks"); [vpnName] names IRNet's own VPN while it's connected.
   QualityBloc({
     String? Function()? proxy,
     String? Function()? udpProxy,
@@ -148,8 +200,13 @@ class QualityBloc {
     QualityMonitor? monitor,
     Future<Database> Function()? database,
     CallTester? callTester,
+    this.path,
+    String? Function()? vpnName,
+    DateTime Function()? clock,
   })  : _proxy = proxy,
         _udpProxy = udpProxy,
+        _vpnName = vpnName,
+        _clock = clock ?? DateTime.now,
         _database = database ?? (() => AppDatabase.instance),
         _callTester = callTester ?? CallTester(proxy: proxy, udpProxy: udpProxy),
         monitor = monitor ??
@@ -165,9 +222,20 @@ class QualityBloc {
   final Future<Database> Function() _database;
   final CallTester _callTester;
   final QualityMonitor monitor;
+  final String? Function()? _vpnName;
+
+  /// For the path check's timing (tests use their own).
+  final DateTime Function() _clock;
+
+  /// The "Where it breaks" check; null where probes can't be tied to Wi-Fi
+  /// / Ethernet (the web, iOS) and in tests that don't need it.
+  final PathMonitor? path;
 
   QualityStore? _store;
   ServerInfo? _server;
+
+  /// When [_server] was last looked up.
+  DateTime? _serverAt;
   Timer? _flushTimer;
   Timer? _reloadTimer;
   bool _initialized = false;
@@ -177,8 +245,22 @@ class QualityBloc {
   final _filter = BehaviorSubject<QualityFilter>.seeded(const QualityFilter());
   final _callTest = BehaviorSubject<CallTestState>.seeded(const CallTestState(CallTestStatus.idle));
   final _callTests = BehaviorSubject<List<CallTestEntry>>.seeded(const []);
+  late final _path = BehaviorSubject<PathState>(onListen: _onPathWatched, onCancel: _onPathUnwatched);
+
+  /// Keeps the path check running a little after its card leaves the screen,
+  /// so switching sections back and forth doesn't start it over.
+  Timer? _pathGrace;
+  static const pathGrace = Duration(minutes: 1);
+
+  /// Keeps the card's verdict steady while readings hover at a limit.
+  final _judge = PathJudge();
 
   Stream<QualityLive> get live => _live.stream;
+
+  /// The "Where it breaks" check. It runs only while listened to (and
+  /// Network quality is on): its router pings and direct probes aren't
+  /// worth sending all day.
+  Stream<PathState> get pathState => _path.stream;
   Stream<CallTestState> get callTest => _callTest.stream;
 
   /// Recent call tests, newest first.
@@ -189,6 +271,7 @@ class QualityBloc {
 
   static bool get isSupported => AppDatabase.isSupported;
 
+
   Future<void> initialize() async {
     if (_initialized) return;
     _initialized = true;
@@ -197,7 +280,13 @@ class QualityBloc {
       return;
     }
     monitor.interval = Duration(seconds: await AppSharedPreferences.qualityInterval);
-    monitor.changes.listen((_) => _emitLive());
+    path?.interval = monitor.interval;
+    monitor.changes.listen((_) {
+      _emitLive();
+      _syncPath();
+      _emitPath();
+    });
+    path?.changes.listen((_) => _emitPath());
     try {
       final store = QualityStore(await _database());
       await store.prune(DateTime.now());
@@ -258,21 +347,34 @@ class QualityBloc {
     final info = ServerInfo.fromLookup(json);
     if (info == null) return;
     _server = info;
+    _serverAt = _clock();
     monitor.setServer(info.ip);
     _store?.touchServer(info, DateTime.now());
     _emitLive();
+    _emitPath();
   }
 
-  void onNetworkChanged() => monitor.onNetworkChanged();
+  void onNetworkChanged() {
+    monitor.onNetworkChanged();
+    path?.onNetworkChanged();
+  }
 
   /// The system is going to sleep: stop counting and save what we have.
   Future<void> onSleep() async {
     monitor.onSleep();
+    path?.onSleep();
     await flush();
   }
 
   /// The system woke up: results wait until the connection is back.
-  void onWake() => monitor.onWake();
+  void onWake() {
+    monitor.onWake();
+    path?.onWake();
+  }
+
+  /// A phone with IRNet in the background: nobody sees the path check, so
+  /// it holds its probes.
+  void setBackground(bool background) => path?.paused = background;
 
   Future<void> setEnabled(bool enabled) async {
     await AppSharedPreferences.setQualityMonitoring(enabled);
@@ -288,6 +390,7 @@ class QualityBloc {
   Future<void> setIntervalSeconds(int seconds) async {
     await AppSharedPreferences.setQualityInterval(seconds);
     monitor.setInterval(Duration(seconds: seconds));
+    path?.setInterval(Duration(seconds: seconds));
     _emitLive();
   }
 
@@ -427,9 +530,144 @@ class QualityBloc {
     if (wasMeasuring && !live.measuring && live.running && _dashboard.hasListener) reload();
   }
 
+  void _onPathWatched() {
+    _pathGrace?.cancel();
+    _pathGrace = null;
+    _syncPath();
+    _emitPath();
+  }
+
+  void _onPathUnwatched() {
+    _pathGrace?.cancel();
+    _pathGrace = null;
+    if (path?.isRunning != true) return; // nothing to keep going
+    _pathGrace = Timer(pathGrace, () {
+      _pathGrace = null;
+      _syncPath();
+    });
+  }
+
+  /// Runs the path check while Network quality runs and the card (or its
+  /// grace period) wants it.
+  void _syncPath() {
+    final path = this.path;
+    if (path == null) return;
+    final wanted = monitor.isRunning && (_path.hasListener || _pathGrace != null);
+    if (wanted && !path.isRunning) path.start();
+    if (!wanted && path.isRunning) path.stop();
+  }
+
+  void _emitPath() {
+    if (!_path.hasListener) return;
+    _path.value = buildPathState(_clock());
+  }
+
+  /// The path check as it stands at [now].
+  @visibleForTesting
+  PathState buildPathState(DateTime now) {
+    final path = this.path;
+    if (path == null) return const PathState();
+    final link = path.link;
+    final irnetVpn = _vpnName?.call();
+    final tunnel = link != null && link.tunnelInPath ? link.tunnelName : null;
+    final viaVpn = _proxy?.call() != null || (link?.tunnelInPath ?? false);
+    final vpnName = irnetVpn ?? (link != null && link.tunnelInPath ? link.vpnService : null);
+    PathState state({PathCheck? check}) => PathState(
+          supported: true,
+          running: path.isRunning,
+          paused: path.paused,
+          linkKnown: path.linkKnown,
+          link: link,
+          check: check,
+          viaVpn: viaVpn,
+          vpnName: vpnName,
+          tunnelName: irnetVpn == null ? tunnel : null,
+        );
+    if (!path.isRunning || path.paused || !path.linkKnown) {
+      _judge.reset();
+      return state();
+    }
+
+    final recent = monitor.recentStats(QualityLive.liveWindow);
+    final latest = monitor.recentStats(monitor.interval * 4);
+    // Network quality's own probes take the VPN's path (or the bare line
+    // when there's no VPN).
+    final through = monitor.settling ? HopReport.measuring : vpnReport(recent, latest);
+
+    if (link == null) {
+      // No Wi-Fi, Ethernet or mobile link found. Offline, unless traffic
+      // still flows (then the link just couldn't be read).
+      if (through.health == HopHealth.measuring) {
+        _judge.reset();
+        return state();
+      }
+      if (!through.works) {
+        return state(
+            check: _judge.judge(
+                now: now,
+                hasLink: false,
+                router: HopReport.absent,
+                abroad: HopReport.absent,
+                iran: HopReport.absent));
+      }
+      const unknown = HopReport(HopHealth.unavailable, note: 'IRNet can\'t find the Wi-Fi or Ethernet connection');
+      return state(
+          check: _judge.judge(
+        now: now,
+        hasLink: true,
+        router: HopReport.absent,
+        abroad: viaVpn ? unknown : through,
+        iran: unknown,
+        vpn: viaVpn ? through : null,
+        vpnName: vpnName,
+      ));
+    }
+
+    final samples = path.samples;
+    var abroad = abroadReport(samples,
+        now: now,
+        udpUnavailable: path.unavailable(PathProbeKind.abroadUdp),
+        tcpUnavailable: path.unavailable(PathProbeKind.abroadTcp));
+    var iran = iranReport(samples, now: now, unavailable: path.unavailable(PathProbeKind.iran));
+    // The line's own probes came out at the VPN's address: they didn't get
+    // around it, so they measure the VPN too. The exit must have been looked
+    // up after the VPN came up, or it's the line's own address from before.
+    final direct = path.publicAddress;
+    final exit = _server;
+    final exitAt = _serverAt;
+    final changedAt = path.routeChangedAt;
+    if (viaVpn &&
+        direct != null &&
+        exit != null &&
+        exitAt != null &&
+        (changedAt == null || exitAt.isAfter(changedAt)) &&
+        direct.address == exit.ip) {
+      final note = 'IRNet\'s checks come out through ${vpnName ?? 'the VPN'}: it doesn\'t let them around it';
+      abroad = HopReport(HopHealth.unavailable, note: note);
+      iran = HopReport(HopHealth.unavailable, note: note);
+    }
+    return state(
+        check: _judge.judge(
+      now: now,
+      hasLink: true,
+      router: routerReport(samples,
+          now: now,
+          hasRouter: link.gateway != null,
+          answered: path.routerAnswered,
+          unavailable: path.unavailable(PathProbeKind.router)),
+      abroad: abroad,
+      iran: iran,
+      vpn: viaVpn ? through : null,
+      routerAddress: link.gateway?.address,
+      vpnName: vpnName,
+    ));
+  }
+
   Future<void> dispose() async {
     _flushTimer?.cancel();
     _reloadTimer?.cancel();
+    _pathGrace?.cancel();
+    path?.dispose();
     monitor.stop();
     unawaited(_callMonitor?.stop());
     await flush();

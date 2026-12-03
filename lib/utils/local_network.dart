@@ -86,8 +86,8 @@ class LocalNetworkReader {
     return kind == null ? device : '$kind ($device)';
   }
 
-  /// `networksetup -listallhardwareports`: device → port name.
-  @visibleForTesting
+  /// `networksetup -listallhardwareports`: device → port name (also used by
+  /// Network quality's path check).
   static Map<String, String> parseHardwarePorts(String out) {
     final ports = <String, String>{};
     String? port;

@@ -66,6 +66,11 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ir_net/media")
             .setMethodCallHandler(mediaAccess)
 
+        // Network quality's "Where it breaks": the network under any VPN,
+        // router pings and TCP handshakes tied to it.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ir_net/path")
+            .setMethodCallHandler(PathProbe(applicationContext))
+
         val status = VpnStatusStream(applicationContext)
         vpnStatus = status
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, VPN_STATUS_CHANNEL).setStreamHandler(status)

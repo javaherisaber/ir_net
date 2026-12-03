@@ -14,6 +14,8 @@ import 'package:ir_net/data/shared_preferences.dart';
 import 'package:ir_net/utils/cmd.dart';
 import 'package:ir_net/utils/leak_checker.dart';
 import 'package:ir_net/utils/local_network.dart';
+import 'package:ir_net/utils/path_monitor.dart';
+import 'package:ir_net/utils/physical_link.dart';
 import 'package:ir_net/utils/service_checker.dart';
 import 'package:ir_net/utils/update_checker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -89,6 +91,12 @@ class AppBloc with AppSystemTray {
         proxy: () => _effectiveProxy,
         udpProxy: () => _v2ray?.udpProxy,
         onRecovered: () => _checkIpLocation(),
+        path: PhysicalLinkReader.isSupported ? PathMonitor() : null,
+        vpnName: () {
+          final vpn = _v2ray?.value.connection;
+          if (vpn == null || !vpn.isConnected) return null;
+          return vpn.profileName ?? 'IRNet VPN';
+        },
       );
 
   /// The V2Ray VPN.
@@ -206,6 +214,7 @@ class AppBloc with AppSystemTray {
             state == AppLifecycleState.paused ||
             state == AppLifecycleState.detached;
         shield.setBackground(background);
+        quality.setBackground(background);
         final wasInBackground = _inBackground;
         _inBackground = background;
         // Back in front: the services' last check may be old.
