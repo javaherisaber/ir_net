@@ -1,11 +1,27 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:ir_net/data/shared_preferences.dart';
 import 'package:ir_net/utils/flag_tray_icon.dart';
 import 'package:ir_net/utils/platform.dart';
 import 'package:system_tray/system_tray.dart';
 import 'package:window_manager/window_manager.dart';
+
+/// Shows IRNet's window on macOS from wherever it is (closed, minimised,
+/// behind other apps, on another Space) and makes IRNet the active app; the
+/// Dock icon does the same (AppDelegate.showMainWindow). The tray plugin's
+/// own "show" looks the window up once at start-up, often before it exists,
+/// and window_manager's show + focus left another app in front.
+Future<void> showMacWindow() async {
+  try {
+    await const MethodChannel('ir_net/window').invokeMethod<void>('show');
+  } on MissingPluginException {
+    if (await windowManager.isMinimized()) await windowManager.restore();
+    await windowManager.show();
+    await windowManager.focus();
+  }
+}
 
 mixin AppSystemTray {
   // The tray plugin only exists on desktops: creating AppWindow already calls
@@ -64,15 +80,10 @@ mixin AppSystemTray {
     _systemTray?.destroy();
   }
 
-  /// Brings IRNet's window to the front. On macOS the tray plugin looks the
-  /// window up once, at start-up, often before it exists, so its "show"
-  /// did nothing; window_manager (which also hides it on close) always has
-  /// the window.
+  /// Brings IRNet's window to the front.
   Future<void> _showWindow() async {
     if (Platform.isMacOS) {
-      if (await windowManager.isMinimized()) await windowManager.restore();
-      await windowManager.show();
-      await windowManager.focus();
+      await showMacWindow();
     } else {
       _appWindow?.show();
     }
