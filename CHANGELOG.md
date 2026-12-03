@@ -1,3 +1,7 @@
+# 2.2.0
+- [windows][macOS][linux][android] add a "Where it breaks" card to Network quality that tells whether the Wi-Fi or LAN, the internet line or the VPN is to blame when the connection is down or poor, with IRNet's VPN or any other VPN app
+- [android] fix Call quality saying "No microphone found" and never asking for the microphone
+
 # 2.1.0
 - [all] add a Call quality section that checks your microphone, speaker and camera before a call: the microphone's level, a test chime, record and play back to hear yourself as others will, the speaker to microphone delay, and a camera preview with its frame rate and delay, with nothing recorded or sent
 - [all] add a call monitor to keep running during a Zoom, Google Meet, Teams, WhatsApp or Telegram call, with delay, jitter, lost packets and dropouts second by second and a score for the last 30 seconds and the whole call
