@@ -1,3 +1,14 @@
+# 2.1.0
+- [all] add a Call quality section that checks your microphone, speaker and camera before a call: the microphone's level, a test chime, record and play back to hear yourself as others will, the speaker to microphone delay, and a camera preview with its frame rate and delay, with nothing recorded or sent
+- [all] add a call monitor to keep running during a Zoom, Google Meet, Teams, WhatsApp or Telegram call, with delay, jitter, lost packets and dropouts second by second and a score for the last 30 seconds and the whole call
+- [all] move the online calls card and the call test from Network quality to Call quality
+- [all] check Gemini, Claude, ChatGPT and Google services in Site leaks, and tell when one refuses your connection as coming from Iran
+- [all] add a Contact section with email, Telegram and GitHub links, in the sidebar on desktop and at the bottom of Home on phones
+- [windows][macOS][linux][android] remember whether Data usage includes or excludes VPN transport traffic
+- [windows][macOS][linux] open the window with less empty space under the Overview
+- [macOS] open the window from the Dock icon after it was closed, and bring it to the front from the menu bar icon
+- [android] send crash reports and usage events (screens opened, VPN connects and disconnects, speed tests and config imports, never server names or addresses) to Firebase
+
 # 2.0.0
 - [windows][macOS][linux][android] add a V2Ray VPN: VLESS (incl. REALITY and XHTTP), VMess, Trojan and WireGuard configs and subscriptions, imported from the clipboard, a QR code, a WireGuard .conf or other clients' links, and shared as a QR code, link or .conf
 - [windows][macOS][linux][android] connect in Tunnel or Proxy mode (Tunnel by default on desktop, with no password after a one-time setup), plus a Service mode on desktop that only opens local HTTP and SOCKS5 proxies you can copy
