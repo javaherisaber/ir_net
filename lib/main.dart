@@ -74,17 +74,20 @@ class LinuxWindowListener extends WindowListener {
   void onWindowClose() => bloc.onExitClick();
 }
 
-/// The first window: tall enough for every Overview tile without scrolling
-/// (about 900 pt of content at this width, plus room for more DNS servers
-/// and the title bar). A test keeps it that way.
-const initialWindowSize = Size(1000, 980);
+/// What the first window shows: every Overview tile without scrolling (about
+/// 890 pt at this width), with about 30 pt left under the last one. A test
+/// keeps it that way.
+const initialWindowSize = Size(1000, 920);
 
-/// macOS's title bar, part of the window's height.
+/// The title bar Windows and Linux draw inside the window's height. macOS
+/// draws none: the content runs under its window buttons.
 const windowTitleBarHeight = 28.0;
 
-/// [initialWindowSize], but no bigger than the screen's free area.
+/// [initialWindowSize] plus the title bar where there is one, but no bigger
+/// than the screen's free area.
 Future<Size> _initialWindowSize() async {
-  const preferred = initialWindowSize;
+  final preferred = Size(initialWindowSize.width,
+      initialWindowSize.height + (PlatformUtils.hiddenTitleBar ? 0 : windowTitleBarHeight));
   try {
     final display = await screenRetriever.getPrimaryDisplay();
     final free = display.visibleSize ?? display.size;

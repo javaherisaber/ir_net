@@ -848,16 +848,20 @@ void main() {
     await tearDownBlocs(tester);
   });
 
-  testWidgets('the startup window fits the whole Overview, with room to spare', (tester) async {
+  testWidgets('the startup window fits the whole Overview, without a wide gap under it', (tester) async {
     await setUpBlocs(tester);
-    // The window minus its title bar, and 40 pt kept for what the live app
-    // adds (more DNS servers, the ping's server under the speed tile).
-    const spare = 40.0;
-    await pumpShell(tester, Size(initialWindowSize.width, initialWindowSize.height - windowTitleBarHeight - spare));
+    // What the first window shows (the title bar, where there is one, is
+    // added on top of this).
+    await pumpShell(tester, initialWindowSize);
     await settle(tester);
     final scroll = find.ancestor(of: find.byType(OverviewSection), matching: find.byType(Scrollable)).first;
     expect(tester.state<ScrollableState>(scroll).position.maxScrollExtent, 0, reason: 'nothing to scroll');
-    expect(find.byType(SpeedSummaryCard), findsOneWidget);
+    final speedBottom = tester.getRect(find.byType(SpeedSummaryCard)).bottom;
+    // Still fits with the page's 20 pt bottom padding and 20 pt for what the
+    // live app adds (the ping's server under the speed tile)...
+    expect(speedBottom + 20 + 20, lessThanOrEqualTo(initialWindowSize.height));
+    // ...and leaves no wide empty band under the last tile.
+    expect(initialWindowSize.height - speedBottom, lessThan(50));
     await tearDownBlocs(tester);
   });
 
