@@ -424,7 +424,9 @@ class AppButton extends StatelessWidget {
         ),
       ),
     );
-    return expand ? SizedBox(width: double.infinity, child: child) : child;
+    // Disabled (busy, or blocked by something else running): dimmed.
+    final shown = onPressed == null ? Opacity(opacity: 0.45, child: child) : child;
+    return expand ? SizedBox(width: double.infinity, child: shown) : shown;
   }
 }
 

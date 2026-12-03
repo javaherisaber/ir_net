@@ -5,5 +5,12 @@
      system proxy (networksetup), which the sandbox forbids. IRNet ships as a
      DMG, not through the App Store. Settings and history from the sandboxed
      builds are moved over on first launch (lib/utils/macos_migration.dart). -->
-<dict/>
+<dict>
+	<!-- Microphone and camera for Call quality's device checks (they matter
+	     once the hardened runtime is on, e.g. for notarizing). -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<key>com.apple.security.device.camera</key>
+	<true/>
+</dict>
 </plist>

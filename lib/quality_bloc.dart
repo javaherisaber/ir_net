@@ -9,6 +9,7 @@ import 'data/quality.dart';
 import 'data/quality_report.dart';
 import 'data/quality_store.dart';
 import 'data/shared_preferences.dart';
+import 'utils/call_monitor.dart';
 import 'utils/call_tester.dart';
 import 'utils/quality_monitor.dart';
 import 'utils/quality_probes.dart';
@@ -214,9 +215,19 @@ class QualityBloc {
     await reload();
   }
 
-  /// Simulates a call on the current connection (about 15 s and ~4 MB).
+  CallMonitor? _callMonitor;
+
+  /// Watches the connection second by second during a real call (Call
+  /// quality section); it runs until stopped, whatever is on screen.
+  CallMonitor get callMonitor => _callMonitor ??= CallMonitor(tester: _callTester);
+
+  @visibleForTesting
+  set callMonitor(CallMonitor value) => _callMonitor = value;
+
+  /// Simulates a call on the current connection (about 15 s and ~4 MB). Not
+  /// while the call monitor runs: its download would show up as a dropout.
   Future<void> runCallTest() async {
-    if (_callTest.value.running) return;
+    if (_callTest.value.running || (_callMonitor?.value.active ?? false)) return;
     _callTest.value = const CallTestState(CallTestStatus.running,
         progress: CallTestProgress(CallTestPhase.voice, 0));
     try {
@@ -420,6 +431,7 @@ class QualityBloc {
     _flushTimer?.cancel();
     _reloadTimer?.cancel();
     monitor.stop();
+    unawaited(_callMonitor?.stop());
     await flush();
   }
 }

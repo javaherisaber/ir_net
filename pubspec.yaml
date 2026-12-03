@@ -70,6 +70,17 @@ dependencies:
     path: third_party/firebase/firebase_analytics
   firebase_crashlytics:
     path: third_party/firebase/firebase_crashlytics
+  # Call quality's device check (lib/call_devices_bloc.dart). miniaudio for
+  # the microphone (flutter_recorder) and speaker (flutter_soloud): every
+  # device the system has, raw samples for the level and delay checks. The
+  # camera plugins preview cameras on Android, iOS, Windows and the web; macOS
+  # uses IRNet's own AVFoundation preview (macos/Runner/MediaAccess.swift).
+  # Kept on the versions that build with Flutter 3.38.
+  flutter_recorder: ^1.2.2
+  flutter_soloud: ^3.5.4
+  camera: ^0.12.0
+  camera_platform_interface: ^2.14.0
+  camera_windows: ^0.2.6
 
 dependency_overrides:
   # The Firebase platform interfaces ask for firebase_core from pub.dev.
@@ -96,7 +107,7 @@ msix_config:
   publisher_display_name: BuildToApp
   identity_name: com.buildtoapp.irnet
   msix_version: 1.0.0.0
-  capabilities: internetClient, location
+  capabilities: internetClient, location, microphone, webcam
   install_certificate: true
   app_installer:
     publish_folder_path: build\windows\runner\Release

@@ -53,6 +53,7 @@ const _navItems = <_NavItem>[
   _NavItem('Kerio control', null, custom: _kerioIcon),
   _NavItem('Speed test', Icons.speed),
   _NavItem('Network quality', Icons.network_check),
+  _NavItem('Call quality', Icons.headset_mic_outlined),
   _NavItem('Data usage', Icons.data_usage),
   _NavItem('Settings', Icons.settings_outlined, showChip: false),
   _NavItem('Contact', Icons.contact_support_outlined, showChip: false),
@@ -144,7 +145,7 @@ class _DesktopShellState extends State<_DesktopShell> {
           onOpenBalance: () => _select(4),
           onOpenSpeed: () => _select(5),
           onOpenQuality: () => _select(6),
-          onOpenUsage: () => _select(7),
+          onOpenUsage: () => _select(8),
         );
       case 1:
         return const VpnSection();
@@ -159,8 +160,10 @@ class _DesktopShellState extends State<_DesktopShell> {
       case 6:
         return const QualitySection();
       case 7:
-        return const UsageSection();
+        return const CallQualitySection();
       case 8:
+        return const UsageSection();
+      case 9:
         return const SettingsView();
       default:
         return const ContactSection();
@@ -490,6 +493,7 @@ class _MobileShellState extends State<_MobileShell> {
                   _openSection('Site leaks', const LeakSection(compact: true), trailing: const _LeakOkPill()),
               onOpenUsage: () => _openSection('Data usage', const UsageSection(compact: true)),
               onOpenSpeed: () => _openSection('Speed test', const SpeedSection(compact: true)),
+              onOpenCalls: () => _openSection('Call quality', const CallQualitySection(compact: true)),
               onOpenBalance: () => _openSection('Kerio control', const BalanceSection(compact: true)),
               onOpenContact: () => _openSection('Contact', const ContactSection(compact: true)),
             ),

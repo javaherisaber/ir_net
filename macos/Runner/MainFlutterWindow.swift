@@ -56,6 +56,9 @@ class MainFlutterWindow: NSWindow {
 
     Notifications.shared.register(messenger: flutterViewController.engine.binaryMessenger)
 
+    // Call quality: camera previews and microphone / camera permissions.
+    MediaAccess.shared.register(with: flutterViewController.registrar(forPlugin: "IRNetMediaAccess"))
+
     // Exported reports are saved to Downloads; these open or reveal them.
     // copyImage puts a screenshot on the clipboard.
     let share = FlutterMethodChannel(

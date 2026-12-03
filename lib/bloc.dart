@@ -25,6 +25,7 @@ import 'package:rxdart/rxdart.dart';
 import 'shield/shield_monitor.dart';
 import 'shield/shield_report.dart';
 import 'v2ray/vpn_engine.dart';
+import 'call_devices_bloc.dart';
 import 'quality_bloc.dart';
 import 'speed_bloc.dart';
 import 'usage_bloc.dart';
@@ -130,6 +131,15 @@ class AppBloc with AppSystemTray {
 
   /// Per-app / per-destination traffic.
   UsageBloc get usage => _usage ??= UsageBloc(httpClient: () => _client);
+
+  CallDevicesBloc? _devices;
+
+  /// The Call quality section's microphone, speaker and camera check. Its
+  /// devices are only open while the section is on screen.
+  CallDevicesBloc get devices => _devices ??= CallDevicesBloc();
+
+  @visibleForTesting
+  set devices(CallDevicesBloc value) => _devices = value;
 
   ServiceMonitor? _services;
 
@@ -627,7 +637,8 @@ class AppBloc with AppSystemTray {
     shield.dispose();
     _speed?.cancel();
     await Future.wait([
-      Future.wait([quality.dispose(), usage.dispose()]).timeout(const Duration(seconds: 2), onTimeout: () => []),
+      Future.wait([quality.dispose(), usage.dispose(), if (_devices != null) _devices!.dispose()])
+          .timeout(const Duration(seconds: 2), onTimeout: () => []),
       v2ray.dispose().timeout(const Duration(seconds: 8), onTimeout: () {}),
     ]);
     if (Platform.isAndroid) {

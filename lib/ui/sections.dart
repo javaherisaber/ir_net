@@ -6,6 +6,7 @@ import 'package:ir_net/quality_bloc.dart';
 import 'package:ir_net/utils/usage_collectors.dart';
 
 import 'balance_widgets.dart';
+import 'call_device_widgets.dart';
 import 'call_widgets.dart';
 import 'components.dart';
 import 'connection_widgets.dart';
@@ -31,6 +32,7 @@ class OverviewSection extends StatelessWidget {
     this.onOpenSpeed,
     this.onOpenQuality,
     this.onOpenUsage,
+    this.onOpenCalls,
     this.onOpenContact,
   });
 
@@ -43,7 +45,8 @@ class OverviewSection extends StatelessWidget {
   final VoidCallback? onOpenQuality;
   final VoidCallback? onOpenUsage;
 
-  /// Phones only: the desktop sidebar has Contact.
+  /// Phones only: the desktop sidebar has Call quality and Contact.
+  final VoidCallback? onOpenCalls;
   final VoidCallback? onOpenContact;
 
   @override
@@ -87,6 +90,10 @@ class OverviewSection extends StatelessWidget {
         ],
         SizedBox(height: gap),
         SpeedSummaryCard(onTap: onOpenSpeed),
+        if (onOpenCalls != null) ...[
+          SizedBox(height: gap),
+          CallSummaryCard(onTap: onOpenCalls),
+        ],
         if (onOpenContact != null) ...[
           SizedBox(height: gap),
           ContactSummaryCard(onTap: onOpenContact),
@@ -286,7 +293,6 @@ class QualitySection extends StatefulWidget {
 class _QualitySectionState extends State<QualitySection> {
   // The cards "Copy screenshot" puts in its image.
   final _liveCard = GlobalKey();
-  final _callsCard = GlobalKey();
   final _historyCard = GlobalKey();
 
   @override
@@ -299,13 +305,11 @@ class _QualitySectionState extends State<QualitySection> {
           if (QualityBloc.isSupported) ...[
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
-              children: [QualityScreenshotButton(cards: [_liveCard, _callsCard, _historyCard])],
+              children: [QualityScreenshotButton(cards: [_liveCard, _historyCard])],
             ),
             const SizedBox(height: 12),
           ],
           RepaintBoundary(key: _liveCard, child: QualityLiveCard(compact: widget.compact)),
-          const SizedBox(height: 14),
-          RepaintBoundary(key: _callsCard, child: CallQualityCard(compact: widget.compact)),
           const SizedBox(height: 18),
           const QualityFilterBar(),
           const SizedBox(height: 12),
@@ -314,6 +318,32 @@ class _QualitySectionState extends State<QualitySection> {
           RepaintBoundary(key: _historyCard, child: const QualityHistoryCard()),
         ],
       ),
+    );
+  }
+}
+
+/// Call quality: the microphone, speaker and camera, what the connection
+/// gives calls, and a monitor to keep running during a real call.
+class CallQualitySection extends StatelessWidget {
+  const CallQualitySection({super.key, this.compact = false});
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DeviceCheckCard(compact: compact),
+        const SizedBox(height: 14),
+        CallQualityCard(compact: compact),
+        const SizedBox(height: 14),
+        CallMonitorCard(compact: compact),
+      ],
+    );
+    if (compact) return body;
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1100), child: body),
     );
   }
 }

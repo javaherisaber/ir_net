@@ -95,17 +95,35 @@ class CallTester {
     return voice.toResult(server: server, downMbps: down, upMbps: up);
   }
 
-  Future<_BurstStats> _voiceBurst(void Function(CallTestProgress)? onProgress) async {
+  /// Whether the voice packets go through the VPN's SOCKS5 UDP.
+  bool get viaProxy => udpProxy?.call() != null;
+
+  /// A UDP path to the first STUN server that answers, the way a call's
+  /// audio would go. Throws [ProbeUnavailable].
+  Future<CallPath> openPath() async {
     final via = udpProxy?.call();
-    final path = via == null ? await _directPath() : await _proxyPath(via);
+    return via == null ? _directPath() : _proxyPath(via);
+  }
+
+  /// Fresh random bytes that mark this run's packets.
+  Uint8List newSalt() => Uint8List.fromList(List.generate(8, (_) => _random.nextInt(256)));
+
+  /// The sequence number of a reply to one of [salt]'s packets, else null.
+  static int? replySequence(Uint8List data, Uint8List salt) {
+    final id = stunResponseTransactionId(data);
+    if (id == null || !_sameSalt(id, salt)) return null;
+    return ByteData.sublistView(id).getUint32(0);
+  }
+
+  Future<_BurstStats> _voiceBurst(void Function(CallTestProgress)? onProgress) async {
+    final path = await openPath();
     final clock = Stopwatch()..start();
     final sentAt = List<int?>.filled(packets, null);
     final rtt = List<double?>.filled(packets, null);
-    final salt = Uint8List.fromList(List.generate(8, (_) => _random.nextInt(256)));
+    final salt = newSalt();
     path.datagrams.listen((data) {
-      final id = stunResponseTransactionId(data);
-      if (id == null || !_sameSalt(id, salt)) return;
-      final seq = ByteData.sublistView(id).getUint32(0);
+      final seq = replySequence(data, salt);
+      if (seq == null) return;
       final at = seq < packets ? sentAt[seq] : null;
       if (at == null || rtt[seq] != null) return;
       final ms = (clock.elapsedMicroseconds - at) / 1000;
@@ -115,7 +133,7 @@ class CallTester {
       for (var seq = 0; seq < packets; seq++) {
         sentAt[seq] = clock.elapsedMicroseconds;
         try {
-          path.send(_request(seq, salt));
+          path.send(request(seq, salt));
         } on SocketException {
           // Counts as lost, like a dropped frame.
         }
@@ -131,7 +149,7 @@ class CallTester {
     return _BurstStats.from(rtt, lateAfterMs: lateAfter.inMicroseconds / 1000);
   }
 
-  Future<_UdpPath> _directPath() async {
+  Future<CallPath> _directPath() async {
     final (socket, address, port) = await _pickTarget();
     final datagrams = StreamController<Uint8List>();
     socket.listen((event) {
@@ -141,7 +159,7 @@ class CallTester {
         datagrams.add(d!.data);
       }
     });
-    return _UdpPath(
+    return CallPath(
       send: (bytes) => socket.send(bytes, address, port),
       datagrams: datagrams.stream,
       close: () {
@@ -153,7 +171,7 @@ class CallTester {
 
   /// Through the VPN's SOCKS5 UDP: the first server that answers there (the
   /// VPN resolves the names).
-  Future<_UdpPath> _proxyPath(String proxy) async {
+  Future<CallPath> _proxyPath(String proxy) async {
     var target = targets.first;
     for (final candidate in targets) {
       final single = StunProber(targets: [candidate], timeout: const Duration(seconds: 1), socks: () => proxy);
@@ -174,7 +192,7 @@ class CallTester {
     } catch (e) {
       throw ProbeUnavailable('UDP through the VPN unavailable: $e');
     }
-    return _UdpPath(
+    return CallPath(
       send: (bytes) => association.send(bytes, target.host, target.port) ? bytes.length : 0,
       datagrams: association.datagrams,
       close: association.close,
@@ -220,7 +238,8 @@ class CallTester {
     return (socket, fallback.$1, fallback.$2);
   }
 
-  Uint8List _request(int seq, Uint8List salt) {
+  /// A voice-sized STUN Binding Request numbered [seq].
+  Uint8List request(int seq, Uint8List salt) {
     // STUN Binding Request padded with a SOFTWARE attribute (optional, so
     // servers ignore it) to the size of a voice packet.
     final pad = max(0, packetBytes - 24);
@@ -406,16 +425,21 @@ class _BurstStats {
   }
 }
 
+/// Call quality of voice packets from their round trips in the order they
+/// were sent (null: no reply in time). The call monitor scores its recent
+/// packets with it.
+CallTestResult analyzeBurst(List<double?> rtt, {double lateAfterMs = 120, String server = ''}) =>
+    _BurstStats.from(rtt, lateAfterMs: lateAfterMs).toResult(server: server);
+
 /// The burst analysis without sockets.
 @visibleForTesting
 CallTestResult analyzeBurstForTest(List<double?> rtt,
         {double lateAfterMs = 120, double? downMbps, double? upMbps}) =>
     _BurstStats.from(rtt, lateAfterMs: lateAfterMs).toResult(server: 't', downMbps: downMbps, upMbps: upMbps);
 
-/// Where the voice burst's datagrams go: a plain UDP socket, or the VPN's
-/// SOCKS5 UDP.
-class _UdpPath {
-  const _UdpPath({required this.send, required this.datagrams, required this.close});
+/// Where voice packets go: a plain UDP socket, or the VPN's SOCKS5 UDP.
+class CallPath {
+  const CallPath({required this.send, required this.datagrams, required this.close});
   final int Function(Uint8List bytes) send;
   final Stream<Uint8List> datagrams;
   final void Function() close;

@@ -46,7 +46,9 @@
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>IRNet uses the camera to scan QR codes of VPN configs.</string>
+	<string>IRNet uses the camera to scan QR codes of VPN configs, and to check it in Call quality (nothing is saved or sent).</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Call quality checks your microphone's level and delay. Nothing it hears is saved or sent.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>

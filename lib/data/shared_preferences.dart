@@ -214,6 +214,37 @@ class AppSharedPreferences {
     await (await _preference).setString(_keySpeedTestServerList, value);
   }
 
+  /// The device check's chosen devices, by name (audio device numbers
+  /// change as devices come and go) and, for cameras, by id too.
+  static Future<String?> callDevice(String kind) async {
+    return (await _preference).getString('$_keyCallDevice.$kind');
+  }
+
+  static Future<void> setCallDevice(String kind, String? value) async {
+    final prefs = await _preference;
+    value == null
+        ? await prefs.remove('$_keyCallDevice.$kind')
+        : await prefs.setString('$_keyCallDevice.$kind', value);
+  }
+
+  /// Whether the device check opens the camera (it's on until turned off).
+  static Future<bool> get callCameraOn async {
+    return (await _preference).getBool(_keyCallCameraOn) ?? true;
+  }
+
+  static Future<void> setCallCameraOn(bool value) async {
+    await (await _preference).setBool(_keyCallCameraOn, value);
+  }
+
+  /// Whether the camera preview is mirrored, like a call's self-view.
+  static Future<bool?> get callMirror async {
+    return (await _preference).getBool(_keyCallMirror);
+  }
+
+  static Future<void> setCallMirror(bool value) async {
+    await (await _preference).setBool(_keyCallMirror, value);
+  }
+
   /// Forgets the cached instance so tests can start from fresh mock values.
   @visibleForTesting
   static void resetCache() => __instance = null;
@@ -247,4 +278,7 @@ class AppSharedPreferences {
   static const _keySpeedTestHistory = 'speedTestHistory';
   static const _keySpeedTestServer = 'speedTestServer';
   static const _keySpeedTestServerList = 'speedTestServerList';
+  static const _keyCallDevice = 'callDevice';
+  static const _keyCallCameraOn = 'callCameraOn';
+  static const _keyCallMirror = 'callMirror';
 }

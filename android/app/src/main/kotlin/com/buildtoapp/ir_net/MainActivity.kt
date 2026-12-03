@@ -30,6 +30,7 @@ class MainActivity : FlutterActivity() {
 
     private var systemChannel: MethodChannel? = null
     private val shieldLocation by lazy { ShieldLocation(this) }
+    private val mediaAccess by lazy { MediaAccess(this) }
     private var vpnStatus: VpnStatusStream? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,6 +61,10 @@ class MainActivity : FlutterActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ir_net/shield_location")
             .setMethodCallHandler(shieldLocation)
+
+        // Call quality: microphone permission and the current audio route.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ir_net/media")
+            .setMethodCallHandler(mediaAccess)
 
         val status = VpnStatusStream(applicationContext)
         vpnStatus = status
@@ -117,6 +122,7 @@ class MainActivity : FlutterActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == ShieldLocation.REQUEST) shieldLocation.permissionResult()
+        if (requestCode == MediaAccess.REQUEST) mediaAccess.permissionResult()
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {

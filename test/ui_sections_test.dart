@@ -13,7 +13,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ir_net/call_devices_bloc.dart';
 import 'package:ir_net/data/app_database.dart';
+import 'package:ir_net/data/call_devices.dart';
 import 'package:ir_net/data/known_service.dart';
 import 'package:ir_net/data/leak_item.dart';
 import 'package:ir_net/data/quality.dart';
@@ -23,6 +25,7 @@ import 'package:ir_net/data/usage.dart';
 import 'package:ir_net/data/usage_store.dart';
 import 'package:ir_net/main.dart';
 import 'package:ir_net/quality_bloc.dart';
+import 'package:ir_net/ui/call_device_widgets.dart';
 import 'package:ir_net/ui/call_widgets.dart';
 import 'package:ir_net/ui/charts.dart';
 import 'package:ir_net/ui/connection_widgets.dart';
@@ -39,6 +42,7 @@ import 'package:ir_net/utils/ip_enricher.dart';
 import 'package:ir_net/utils/file_delivery.dart';
 import 'package:ir_net/utils/image_clipboard.dart';
 import 'package:ir_net/utils/ip_tools.dart';
+import 'package:ir_net/utils/call_monitor.dart';
 import 'package:ir_net/utils/quality_monitor.dart';
 import 'package:ir_net/utils/quality_report_pdf.dart';
 import 'package:ir_net/utils/service_checker.dart';
@@ -47,6 +51,7 @@ import 'package:ir_net/utils/usage_collectors.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'support/call_fakes.dart';
 import 'support/quality_seed.dart';
 
 /// Keeps exported files in memory instead of writing to Downloads.
@@ -196,6 +201,13 @@ void main() {
   });
 
   Future<void> setUpBlocs(WidgetTester tester) async {
+    // No microphone, speaker or camera here: fakes that open at once (made on
+    // the test's clock, outside runAsync, like the widgets that use them).
+    bloc.devices = CallDevicesBloc(
+      audio: FakeDeviceAudio(),
+      camera: FakeDeviceCamera(),
+      refreshEvery: const Duration(hours: 1),
+    );
     await tester.runAsync(() async {
       await _loadFonts();
       AppSharedPreferences.resetCache();
@@ -240,6 +252,9 @@ void main() {
   }
 
   Future<void> tearDownBlocs(WidgetTester tester) async {
+    final devices = bloc.devices.dispose();
+    await tester.pump();
+    await devices;
     await tester.runAsync(() async {
       await bloc.quality.dispose();
       await bloc.usage.dispose();
@@ -281,17 +296,8 @@ void main() {
     expect(find.text('Istanbul, Turkey'), findsOneWidget);
     expect(find.text('NOW'), findsOneWidget);
     expect(find.text('LIVE'), findsNothing, reason: 'monitor is paused in this test');
-    expect(find.text('ONLINE CALLS'), findsOneWidget);
-    expect(find.text('Run a call test to check bandwidth for video'), findsOneWidget,
-        reason: 'no test on the current server yet');
+    expect(find.text('ONLINE CALLS'), findsNothing, reason: 'in the Call quality section');
     await _shot(tester, 'quality_desktop');
-
-    // Simulated call on the current server.
-    await tester.tap(find.text('Test a call'));
-    await settle(tester);
-    expect(find.text('LAST CALL TEST'), findsOneWidget);
-    expect(find.textContaining('Full HD 1080p'), findsWidgets);
-    await _shot(tester, 'quality_calltest');
 
     // Hover the history chart: the tooltip lists every series at that time.
     final chart = find.byType(QualityHistoryChart);
@@ -329,6 +335,95 @@ void main() {
     await tearDownBlocs(tester);
   });
 
+  testWidgets('Call quality section: devices, a call test and monitoring a call', (tester) async {
+    await setUpBlocs(tester);
+    // A steady path, 600 ms with no replies at 5.2 s and a slow reply now and then.
+    final path = ScriptedCallTester((seq) => seq >= 52 && seq < 58 ? null : (seq % 40 == 17 ? 310 : 64.0 + seq % 7));
+    bloc.quality.callMonitor = CallMonitor(
+      tester: path,
+      micros: () => tester.binding.clock.now().microsecondsSinceEpoch,
+    );
+    await pumpShell(tester, const Size(1100, 2400));
+    await tester.tap(find.text('Call quality').first);
+    await settle(tester);
+    expect(find.byType(CallQualitySection), findsOneWidget);
+
+    // The devices open while the section is on screen.
+    final audio = bloc.devices.audio as FakeDeviceAudio;
+    final camera = bloc.devices.camera as FakeDeviceCamera;
+    expect(audio.micOpen, builtInMic);
+    expect(audio.speakerOpen, builtInSpeaker);
+    expect(camera.openNow, 1);
+    expect(find.text('YOUR DEVICES'), findsOneWidget);
+    expect(find.text('FaceTime HD Camera'), findsOneWidget);
+    expect(find.text('1280×720'), findsOneWidget);
+    expect(find.text('30 fps'), findsOneWidget);
+    expect(find.text('ONLINE CALLS'), findsOneWidget);
+    expect(find.text('Run a call test to check bandwidth for video'), findsOneWidget,
+        reason: 'no test on the current server yet');
+    expect(find.text('DURING A CALL'), findsOneWidget);
+    await _shot(tester, 'calls_desktop');
+
+    // Another microphone, from its picker.
+    await tester.tap(find.text('MacBook Pro Microphone').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('Jabra Evolve2 65').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await settle(tester);
+    expect(audio.micOpen, headsetMic);
+    expect(find.text('MacBook Pro Microphone'), findsNothing);
+
+    // A simulated call on the current server.
+    await tester.tap(find.text('Test a call'));
+    await settle(tester);
+    expect(find.text('LAST CALL TEST'), findsOneWidget);
+    expect(find.textContaining('Full HD 1080p'), findsWidgets);
+    await _shot(tester, 'calls_test');
+
+    // Monitoring a call, second by second, until it's stopped.
+    await tester.tap(find.text('Start monitoring'));
+    for (var i = 0; i < 48; i++) {
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+    expect(find.text('Stop'), findsOneWidget);
+    expect(find.text('00:12'), findsOneWidget);
+    expect(find.byType(CallMonitorChart), findsOneWidget);
+    expect(find.text('LATEST DROPOUTS'), findsOneWidget);
+    expect(find.textContaining('600 ms with no audio'), findsOneWidget);
+    expect(find.text('Last 30 s'), findsNWidgets(2), reason: 'voice and video');
+    await _shot(tester, 'calls_monitor');
+
+    await tester.tap(find.text('Stop'));
+    await tester.pump(const Duration(milliseconds: 1500));
+    expect(find.textContaining('Stopped. The numbers above cover the whole'), findsOneWidget);
+    expect(find.text('Start monitoring'), findsOneWidget);
+    expect(path.closed, isTrue);
+    final sent = path.sent;
+    await tester.pump(const Duration(seconds: 2));
+    expect(path.sent, sent);
+
+    // A muted speaker says so before the chime is played.
+    audio.level = const OutputLevel(muted: true);
+    await tester.runAsync(() async {});
+    bloc.devices.refreshDevices();
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Muted'), findsOneWidget);
+    expect(find.text('The sound is muted: turn it on to hear the chime'), findsOneWidget);
+    expect(find.text('1 needs a look'), findsOneWidget);
+    await _shot(tester, 'calls_muted');
+
+    // Leaving the section lets go of the devices.
+    await tester.tap(find.byTooltip('Back to Overview'));
+    await settle(tester);
+    expect(audio.micOpen, isNull);
+    expect(audio.speakerOpen, isNull);
+    expect(camera.openNow, 0);
+    await tearDownBlocs(tester);
+  });
+
   testWidgets('A new connection shows "Measuring" until there are enough probes for a verdict', (tester) async {
     await setUpBlocs(tester);
     final monitor = bloc.quality.monitor;
@@ -354,7 +449,7 @@ void main() {
 
     expect(find.text('LIVE'), findsOneWidget);
     expect(find.text('Helsinki, Finland'), findsWidgets);
-    expect(find.text('Measuring'), findsNWidgets(4), reason: 'the score, voice, video and the server\'s row');
+    expect(find.text('Measuring'), findsNWidgets(2), reason: 'the score and the server\'s row');
     expect(find.textContaining('Measuring this connection ('), findsOneWidget);
     final live = bloc.quality.currentLive!;
     expect(live.recent.score, isNotNull, reason: 'there is a score, but not enough behind it');
@@ -471,7 +566,7 @@ void main() {
     await tearDownBlocs(tester);
   });
 
-  testWidgets('Copy screenshot puts the score, calls and history cards in one PNG', (tester) async {
+  testWidgets('Copy screenshot puts the score and history cards in one PNG', (tester) async {
     await setUpBlocs(tester);
     final clipboard = RecordingClipboard();
     ImageClipboard.instance = clipboard;
@@ -492,7 +587,6 @@ void main() {
     final copy = clipboard.copies.single;
     final cards = [
       tester.getSize(find.byType(QualityLiveCard)),
-      tester.getSize(find.byType(CallQualityCard)),
       tester.getSize(find.byType(QualityHistoryCard)),
     ];
     expect(copy.name, matches(RegExp(r'^IRNet-network-quality-\d{4}-\d\d-\d\d-\d{4}\.png$')));
@@ -500,7 +594,7 @@ void main() {
     // The 1x test view renders at 2x: cards stacked 14 px apart inside 16 px
     // of padding.
     expect(copy.width, (cards[0].width * 2).ceil() + 2 * 32);
-    expect(copy.height, cards.fold<int>(0, (sum, c) => sum + (c.height * 2).ceil()) + 2 * 32 + 2 * 28);
+    expect(copy.height, cards.fold<int>(0, (sum, c) => sum + (c.height * 2).ceil()) + 2 * 32 + 28);
     final dir = Platform.environment['IRNET_SCREENSHOTS'];
     if (dir != null) {
       await tester.runAsync(() => File('$dir/quality_screenshot_copy.png').writeAsBytes(copy.png));
@@ -805,7 +899,7 @@ void main() {
     await pumpShell(tester, const Size(1100, 1000));
     final back = find.byTooltip('Back to Overview');
     for (final section in ['VPN', 'Site leaks', 'Connection', 'Kerio control', 'Speed test',
-      'Network quality', 'Data usage', 'Settings', 'Contact']) {
+      'Network quality', 'Call quality', 'Data usage', 'Settings', 'Contact']) {
       expect(back, findsNothing);
       await tester.tap(find.text(section).first);
       await settle(tester);
@@ -961,7 +1055,7 @@ void main() {
     await settle(tester);
 
     // Phone-width quality section (mobile tab) and a narrow usage section.
-    tester.view.physicalSize = const Size(390, 2300);
+    tester.view.physicalSize = const Size(390, 5200);
     await tester.pumpWidget(RepaintBoundary(
       key: const ValueKey('shot'),
       child: MaterialApp(
@@ -970,14 +1064,22 @@ void main() {
         home: const Scaffold(
           body: SingleChildScrollView(
             padding: EdgeInsets.fromLTRB(16, 8, 16, 24),
-            child: Column(children: [QualitySection(compact: true), SizedBox(height: 24), UsageSection(compact: true)]),
+            child: Column(children: [
+              QualitySection(compact: true),
+              SizedBox(height: 24),
+              CallQualitySection(compact: true),
+              SizedBox(height: 24),
+              UsageSection(compact: true),
+            ]),
           ),
         ),
       ),
     ));
     await settle(tester);
     expect(find.text('COMPARE SERVERS'), findsOneWidget);
+    expect(find.byType(DeviceCheckCard), findsOneWidget);
     expect(find.byType(CallQualityCard), findsOneWidget);
+    expect(find.byType(CallMonitorCard), findsOneWidget);
     await _shot(tester, 'mobile_sections');
 
     await tearDownBlocs(tester);
