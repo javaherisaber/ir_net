@@ -1,3 +1,11 @@
+# 2.3.0
+- [windows][macOS][linux][android] click a weak point on Network quality's history chart to see its score, ping, jitter and loss, and whether the Wi-Fi or LAN, the line abroad or the VPN was to blame at that moment
+- [windows][macOS][linux][android] name the hop to blame for the weakest periods in the quality report PDF, and add it to the exported history.csv with a new path.csv
+- [all] pick how often your IP and the monitored sites are re-checked: every 10, 20, 30 or 60 seconds
+- [macOS] show the country flag in the menu bar
+- [macOS][linux] launch on startup (macOS 13 or later)
+- [windows][macOS][linux][android] fix the VPN staying off after it dropped or stopped answering: IRNet now keeps reconnecting until it's back and shows "Reconnecting…", and the kill switch doesn't cut the network meanwhile
+
 # 2.2.1
 - [windows][macOS][linux] fix a sidebar item keeping a gray highlight after you clicked another one
 
