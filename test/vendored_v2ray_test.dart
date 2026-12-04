@@ -26,4 +26,16 @@ void main() {
     expect(File('$dir/core/AppProcessFinder.java').existsSync(), isTrue);
     expect(File('$dir/core/V2rayCoreManager.java').readAsStringSync(), contains('restartLoop'));
   });
+
+  test('a VPN Android took away is reported as revoked, so IRNet leaves it off', () {
+    const dir = 'third_party/flutter_v2ray/android/src/main/java/com/github/blueboytm/flutter_v2ray/v2ray';
+    final service = File('$dir/services/V2rayVPNService.java').readAsStringSync();
+    final onRevoke = service.substring(service.indexOf('public void onRevoke()'));
+    expect(onRevoke.substring(0, onRevoke.indexOf('stopAllProcess()')), contains('stopRevoked = true'));
+    final core = File('$dir/core/V2rayCoreManager.java').readAsStringSync();
+    expect('putExtra("REVOKED", stopRevoked)'.allMatches(core), hasLength(2));
+    expect(core, contains('stopRevoked = false'));
+    expect(File('android/app/src/main/kotlin/com/buildtoapp/ir_net/VpnStatusStream.kt').readAsStringSync(),
+        contains('"revoked" to intent.getBooleanExtra("REVOKED", false)'));
+  });
 }

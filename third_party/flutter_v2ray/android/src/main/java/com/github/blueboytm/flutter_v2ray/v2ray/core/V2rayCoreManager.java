@@ -64,6 +64,8 @@ public final class V2rayCoreManager {
     });
     private boolean stoppingCore = false;
     public AppConfigs.V2RAY_STATES V2RAY_STATE = AppConfigs.V2RAY_STATES.V2RAY_DISCONNECTED;
+    /** IRNet patch: this stop came from VpnService.onRevoke (broadcast as REVOKED). */
+    public volatile boolean stopRevoked = false;
     private boolean isLibV2rayCoreInitialized = false;
     private CountDownTimer countDownTimer;
     private final java.util.concurrent.ExecutorService trafficExecutor =
@@ -149,6 +151,7 @@ public final class V2rayCoreManager {
                 connection_info_intent.putExtra("DOWNLOAD_SPEED", downloadSpeed);
                 connection_info_intent.putExtra("UPLOAD_TRAFFIC", totalUpload);
                 connection_info_intent.putExtra("DOWNLOAD_TRAFFIC", totalDownload);
+                connection_info_intent.putExtra("REVOKED", stopRevoked);
                 context.sendBroadcast(connection_info_intent);
             }
 
@@ -192,6 +195,7 @@ public final class V2rayCoreManager {
      */
     public boolean startCore(final V2rayConfig v2rayConfig, final String json, final int tunFd) {
         V2RAY_STATE = AppConfigs.V2RAY_STATES.V2RAY_CONNECTING;
+        stopRevoked = false;
         if (!isLibV2rayCoreInitialized) {
             Log.e("V2RAY_CORE", "startCore failed: initCoreEnv did not complete");
             Log.e("VPN_SERVICE", "Core initialization missing; listener=" + v2rayServicesListener);
@@ -299,6 +303,7 @@ public final class V2rayCoreManager {
             connection_info_intent.putExtra("DOWNLOAD_SPEED", uploadSpeed);
             connection_info_intent.putExtra("UPLOAD_TRAFFIC", uploadSpeed);
             connection_info_intent.putExtra("DOWNLOAD_TRAFFIC", uploadSpeed);
+            connection_info_intent.putExtra("REVOKED", stopRevoked);
             try {
                 v2rayServicesListener.getService().getApplicationContext().sendBroadcast(connection_info_intent);
             } catch (Exception e) {

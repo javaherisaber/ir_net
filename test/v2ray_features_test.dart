@@ -445,6 +445,8 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
       engine.events$.add(const EngineStopped('The Xray core stopped'));
       await Future<void>.delayed(Duration.zero);
       expect(bloc.value.connection.phase, ConnectionPhase.failed);
+      expect(bloc.value.connection.error, 'The Xray core stopped');
+      expect(bloc.value.connection.reconnecting, isTrue);
       expect(bloc.localProxy, isNull);
     });
 

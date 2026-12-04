@@ -564,6 +564,10 @@ public class V2rayVPNService extends VpnService implements V2rayServicesListener
 
     @Override
     public void onRevoke() {
+        // IRNet patch: Android took the VPN away (another VPN app started, or
+        // the user turned it off in the system settings). Say so in the
+        // DISCONNECTED broadcast, so IRNet doesn't take it back by itself.
+        V2rayCoreManager.getInstance().stopRevoked = true;
         stopAllProcess();
     }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -48,6 +49,42 @@ Future<void> _until(bool Function() done, {Duration timeout = const Duration(sec
 
 void main() {
   final profile = ShareLinkParser.parse('vless://$_uuid@de1.example.com:443?security=tls&sni=de1.example.com#DE');
+
+  group('server addresses', () {
+    setUp(DesktopVpnEngine.forgetKnownAddresses);
+    tearDown(DesktopVpnEngine.forgetKnownAddresses);
+
+    Future<List<InternetAddress>> found(String host) async => [InternetAddress('203.0.113.7')];
+    Future<List<InternetAddress>> broken(String host) async => throw const SocketException('lookup failed');
+    Future<List<InternetAddress>> stuck(String host) => Completer<List<InternetAddress>>().future;
+
+    test('a name that stops resolving keeps the addresses of its last lookup', () async {
+      final first = await DesktopVpnEngine.pinServerAddresses([profile], lookup: found);
+      expect(first.hosts, {
+        'de1.example.com': ['203.0.113.7']
+      });
+
+      // The reconnect after a failed health check: DNS errors or is too slow.
+      for (final lookup in [broken, stuck]) {
+        final again = await DesktopVpnEngine.pinServerAddresses([profile],
+            lookup: lookup, timeout: const Duration(milliseconds: 50));
+        expect(again.hosts, first.hosts);
+        expect(again.profiles.single.id, profile.id);
+      }
+    });
+
+    test('a name never resolved still fails, and Auto leaves it out', () async {
+      expect(
+          () => DesktopVpnEngine.pinServerAddresses([profile], lookup: broken),
+          throwsA(isA<VpnException>()
+              .having((e) => e.message, 'message', contains('Couldn\'t look up the server address de1.example.com'))));
+
+      final ip = ShareLinkParser.parse('vless://$_uuid@198.51.100.4:443?security=tls&sni=x.example.com#IP');
+      final auto = await DesktopVpnEngine.pinServerAddresses([profile, ip], lookup: broken);
+      expect(auto.profiles.map((p) => p.id), [ip.id]);
+      expect(auto.hosts, isEmpty);
+    });
+  });
 
   group('tunnel config', () {
     test('routes the system through a TUN and answers its DNS', () {
@@ -337,17 +374,31 @@ void main() {
       expect(bloc.value.connection.isConnected, isTrue);
       expect(bloc.value.networkCut, isFalse);
 
-      // The connection drops.
+      // The connection drops and won't start again: IRNet keeps trying, and
+      // reconnecting counts as on, so the network stays on for it.
+      engine.failWith = const VpnException('boom');
+      engine.events$.add(const EngineStopped('The Xray core stopped'));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(bloc.value.connection.reconnecting, isTrue);
+      expect(ks.log.last, 'restore Wi-Fi,Ethernet');
+      expect(bloc.value.networkCut, isFalse);
+
+      // Disconnecting ends it, and the network goes off.
+      await bloc.disconnect();
+      expect(ks.log.last, 'cut');
+
+      // A failed attempt by the user leaves it off again.
+      await bloc.connect();
+      expect(ks.log.sublist(ks.log.length - 2), ['restore Wi-Fi,Ethernet', 'cut']);
+
+      // Without auto-reconnect a drop turns the network off at once.
+      engine.failWith = null;
+      await bloc.setAutoReconnect(false);
+      await bloc.connect();
       engine.events$.add(const EngineStopped('The Xray core stopped'));
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(ks.log.last, 'cut');
 
-      // A failed attempt leaves it off again.
-      engine.failWith = const VpnException('boom');
-      await bloc.connect();
-      expect(ks.log.sublist(ks.log.length - 2), ['restore Wi-Fi,Ethernet', 'cut']);
-
-      engine.failWith = null;
       await bloc.connect();
       await bloc.disconnect();
       expect(ks.log.last, 'cut');

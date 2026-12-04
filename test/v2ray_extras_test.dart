@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -228,9 +229,9 @@ PersistentKeepalive = 25
     late V2rayBloc bloc;
     late List<({String title, String body})> notes;
     late http.Client Function() httpClient;
-    final reconnectDelays = V2rayBloc.reconnectDelays;
+    final baseDelay = V2rayBloc.reconnectBaseDelay;
+    final maxDelay = V2rayBloc.reconnectMaxDelay;
     final launchDelay = V2rayBloc.launchConnectDelay;
-    final wakeDelays = V2rayBloc.wakeRetryDelays;
     var expire = 0;
 
     V2rayBloc newBloc(FakeEngine e) => V2rayBloc(
@@ -265,12 +266,18 @@ PersistentKeepalive = 25
 
     tearDown(() async {
       AppNotifier.override = null;
-      V2rayBloc.reconnectDelays = reconnectDelays;
+      V2rayBloc.reconnectBaseDelay = baseDelay;
+      V2rayBloc.reconnectMaxDelay = maxDelay;
       V2rayBloc.launchConnectDelay = launchDelay;
-      V2rayBloc.wakeRetryDelays = wakeDelays;
       await bloc.dispose();
       await tmp.delete(recursive: true);
     });
+
+    /// Reconnect waits of 10, 20, then 40 ms.
+    void fastRetries() {
+      V2rayBloc.reconnectBaseDelay = const Duration(milliseconds: 10);
+      V2rayBloc.reconnectMaxDelay = const Duration(milliseconds: 40);
+    }
 
     Future<String> addSubscription() async {
       await bloc.importText('https://sub.example.com/x');
@@ -323,37 +330,194 @@ PersistentKeepalive = 25
       expect(engine.connects, hasLength(4));
     });
 
-    test('a VPN that stops answering is reconnected after two failed checks', () async {
+    test('reconnect waits double each time, up to a minute, and never run out', () {
+      expect(V2rayBloc.reconnectDelay(0), const Duration(seconds: 2));
+      expect(V2rayBloc.reconnectDelay(1), const Duration(seconds: 4));
+      expect(V2rayBloc.reconnectDelay(4), const Duration(seconds: 32));
+      expect(V2rayBloc.reconnectDelay(5), const Duration(minutes: 1));
+      expect(V2rayBloc.reconnectDelay(1000), const Duration(minutes: 1));
+    });
+
+    test('a VPN that stops answering stays up while IRNet checks it again, with backoff', () async {
+      fastRetries();
       await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
       await bloc.connect();
 
       await bloc.checkHealth();
       expect(engine.probes, 1);
-      expect(engine.connects, hasLength(1));
 
       engine.probeResult = () => false;
       await bloc.checkHealth();
-      expect(engine.connects, hasLength(1), reason: 'one failure can be a blip');
+      expect(bloc.value.connection.reconnecting, isFalse, reason: 'one failure can be a blip');
       await bloc.checkHealth();
-      expect(engine.connects, hasLength(2));
+      expect(bloc.value.connection.reconnecting, isTrue);
+      expect(bloc.value.connection.isConnected, isTrue, reason: 'the tunnel stays up, so nothing goes around it');
+      expect(bloc.value.connection.isOn, isTrue);
       expect(notes.single.title, 'VPN not responding');
 
-      // After a network change the first failure is enough.
-      bloc.onNetworkChanged();
-      await Future<void>.delayed(const Duration(seconds: 6));
-      expect(engine.connects, hasLength(3));
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(engine.connects, hasLength(1), reason: 'a silent core is never restarted');
+      expect(engine.disconnects, 0);
+      // 10, 20, 40, 40… ms apart: a handful of checks, not one every tick.
+      expect(engine.probes - 3, inInclusiveRange(4, 9));
+      await bloc.checkHealth();
+      expect(engine.probes - 3, inInclusiveRange(4, 9), reason: 'the minute check stays out of it');
+
+      engine.probeResult = () => true;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(bloc.value.connection.reconnecting, isFalse);
+      expect(bloc.value.connection.isConnected, isTrue);
+      expect(notes.map((n) => n.title), ['VPN not responding', 'VPN reconnected']);
+      final probes = engine.probes;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(engine.probes, probes, reason: 'back to the minute check');
     });
 
-    test('a dropped VPN reconnects by itself and says so', () async {
-      V2rayBloc.reconnectDelays = [const Duration(milliseconds: 20)];
+    test('after a network change one failed check is enough', () async {
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+      engine.probeResult = () => false;
+      bloc.onNetworkChanged();
+      await Future<void>.delayed(const Duration(seconds: 6));
+      expect(bloc.value.connection.reconnecting, isTrue);
+      expect(engine.connects, hasLength(1));
+    });
+
+    test('a dropped VPN starts again at once and says so', () async {
       await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
       await bloc.connect();
 
       engine.events$.add(const EngineStopped('core crashed'));
-      await Future<void>.delayed(const Duration(milliseconds: 150));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(bloc.value.connection.isConnected, isTrue);
+      expect(bloc.value.connection.reconnecting, isFalse);
       expect(engine.connects, hasLength(2));
       expect(notes.map((n) => n.title), ['VPN disconnected', 'VPN reconnected']);
+      expect(notes.first.body, 'Reconnecting to T…');
+    });
+
+    test('a VPN that won\'t start again is retried with backoff until it does', () async {
+      fastRetries();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+
+      engine.failWith = const VpnException('network unreachable');
+      engine.events$.add(const EngineStopped('core crashed'));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(engine.attempts, 2, reason: 'the first restart is immediate');
+      var c = bloc.value.connection;
+      expect(c.reconnecting, isTrue);
+      expect(c.isOn, isTrue);
+      expect(c.phase, ConnectionPhase.failed);
+      expect(c.error, 'network unreachable');
+
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      // 0, 10, 30, 70, 110, 150, 190, 230 ms: backing off, then every 40 ms.
+      expect(engine.attempts - 1, inInclusiveRange(5, 9));
+      final attempts = engine.attempts;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(engine.attempts, greaterThan(attempts + 2), reason: 'it never gives up');
+      expect(notes.map((n) => n.title), ['VPN disconnected'], reason: 'one notice, not one per attempt');
+
+      engine.failWith = null;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      c = bloc.value.connection;
+      expect(c.isConnected, isTrue);
+      expect(c.reconnecting, isFalse);
+      expect(notes.map((n) => n.title), ['VPN disconnected', 'VPN reconnected']);
+    });
+
+    test('a core that keeps stopping right after it starts is started again with backoff', () async {
+      fastRetries();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+      final sub = bloc.state.listen((s) {
+        if (s.connection.isConnected && s.connection.reconnecting) {
+          scheduleMicrotask(() => engine.events$.add(const EngineStopped('core crashed')));
+        }
+      });
+      engine.probeResult = () => false;
+      engine.events$.add(const EngineStopped('core crashed'));
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      await sub.cancel();
+      expect(engine.connects.length - 1, inInclusiveRange(5, 9), reason: 'not restarted in a tight loop');
+      expect(bloc.value.connection.reconnecting, isTrue);
+    });
+
+    test('Disconnect, Connect or another config end the reconnect', () async {
+      fastRetries();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T\ntrojan://pw@u.example.com:443?security=tls#U');
+      final u = bloc.value.profiles.firstWhere((p) => p.name == 'U').id;
+      await bloc.connect();
+
+      // Disconnect while the core is down.
+      engine.failWith = const VpnException('network unreachable');
+      engine.events$.add(const EngineStopped('core crashed'));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await bloc.toggle();
+      expect(bloc.value.connection.phase, ConnectionPhase.disconnected);
+      expect(bloc.value.connection.reconnecting, isFalse);
+      final attempts = engine.attempts;
+      engine.failWith = null;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(engine.attempts, attempts, reason: 'no more attempts');
+
+      // Another config while the VPN only stays silent.
+      await bloc.connect();
+      engine.probeResult = () => false;
+      await bloc.checkHealth();
+      await bloc.checkHealth();
+      expect(bloc.value.connection.reconnecting, isTrue);
+      await bloc.select(u);
+      expect(bloc.value.connection.profileId, u);
+      expect(bloc.value.connection.reconnecting, isFalse);
+      final probes = engine.probes;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(engine.probes, probes);
+      expect(engine.connects, hasLength(3), reason: 'only the user\'s connects');
+    });
+
+    test('a VPN turned off outside IRNet stays off', () async {
+      fastRetries();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+      engine.events$.add(const EngineStopped.revoked());
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(bloc.value.connection.phase, ConnectionPhase.disconnected);
+      expect(bloc.value.connection.reconnecting, isFalse);
+      expect(engine.connects, hasLength(1));
+      expect(notes.single.body, contains('turned off outside IRNet'));
+    });
+
+    test('turning auto-reconnect off stops a reconnect in progress', () async {
+      fastRetries();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+      engine.failWith = const VpnException('network unreachable');
+      engine.events$.add(const EngineStopped('core crashed'));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await bloc.setAutoReconnect(false);
+      final c = bloc.value.connection;
+      expect(c.reconnecting, isFalse);
+      expect(c.phase, ConnectionPhase.failed);
+      expect(c.error, 'network unreachable');
+      final attempts = engine.attempts;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(engine.attempts, attempts);
+    });
+
+    test('a reconnect with no config left to connect to ends and says so', () async {
+      fastRetries();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+      engine.failWith = const VpnException('network unreachable');
+      engine.events$.add(const EngineStopped('core crashed'));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await bloc.removeProfile(bloc.value.profiles.single.id);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(bloc.value.connection.reconnecting, isFalse);
+      expect(bloc.value.connection.isOn, isFalse);
+      expect(notes.last.title, 'VPN not reconnected');
     });
 
     test('without auto-reconnect a drop is only reported; without notifications nothing is shown', () async {
@@ -441,28 +605,36 @@ PersistentKeepalive = 25
         expect(engine.connects, hasLength(2));
       });
 
-      test('retries a reconnect that fails while the network comes back', () async {
-        V2rayBloc.wakeRetryDelays = [const Duration(milliseconds: 30)];
-        await bloc.connect();
-        await bloc.stopForSleep();
-        engine.failWith = const VpnException('network unreachable');
-        final resumed = bloc.resumeAfterSleep();
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-        engine.failWith = null;
-        await resumed;
-        expect(bloc.value.connection.isConnected, isTrue);
-        expect(notes, isEmpty);
-      });
-
-      test('says so when it can\'t reconnect after sleep', () async {
-        V2rayBloc.wakeRetryDelays = [const Duration(milliseconds: 10)];
+      test('retries a reconnect that fails while the network comes back, quietly', () async {
+        fastRetries();
         await bloc.connect();
         await bloc.stopForSleep();
         engine.failWith = const VpnException('network unreachable');
         await bloc.resumeAfterSleep();
+        expect(bloc.value.connection.reconnecting, isTrue);
+        engine.failWith = null;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(bloc.value.connection.isConnected, isTrue);
+        expect(bloc.value.connection.reconnecting, isFalse);
+        expect(notes, isEmpty);
+      });
+
+      test('keeps trying after sleep, and says so once when it takes a while', () async {
+        fastRetries();
+        await bloc.connect();
+        await bloc.stopForSleep();
+        engine.failWith = const VpnException('network unreachable');
+        await bloc.resumeAfterSleep();
+        await Future<void>.delayed(const Duration(milliseconds: 200));
         expect(bloc.value.connection.phase, ConnectionPhase.failed);
+        expect(bloc.value.connection.reconnecting, isTrue);
         expect(notes.single.title, 'VPN not reconnected');
-        expect(notes.single.body, contains('network unreachable'));
+        expect(notes.single.body, 'Still trying to reconnect to T: network unreachable');
+
+        engine.failWith = null;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(bloc.value.connection.isConnected, isTrue);
+        expect(notes.map((n) => n.title), ['VPN not reconnected', 'VPN reconnected']);
       });
     });
 

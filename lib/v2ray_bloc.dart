@@ -104,15 +104,36 @@ class V2rayBloc {
   /// Health checks that failed in a row.
   int _healthFailures = 0;
 
-  /// Reconnect attempts after the connection dropped.
-  int _reconnectAttempts = 0;
+  /// The reconnect in progress (see [V2rayConnection.reconnecting]): core
+  /// restarts so far, failed checks since the last one, whether the user was
+  /// told (so they hear when it's back), and whether an attempt is running.
+  int _restarts = 0;
+  int _silentChecks = 0;
+  bool _reconnectAnnounced = false;
+  bool _retryRunning = false;
+
+  /// The core stopped while [_connect] was still bringing it up.
+  String? _stoppedWhileConnecting;
 
   /// The configs of the current Auto connection, in outbound order.
   List<V2rayProfile> _autoProfiles = const [];
 
-  /// Time between automatic reconnect attempts after a drop.
+  /// The first wait between reconnect attempts; each failure doubles it, up
+  /// to [reconnectMaxDelay]. IRNet never stops trying by itself.
   @visibleForTesting
-  static List<Duration> reconnectDelays = const [Duration(seconds: 3), Duration(seconds: 10), Duration(seconds: 30)];
+  static Duration reconnectBaseDelay = const Duration(seconds: 2);
+  @visibleForTesting
+  static Duration reconnectMaxDelay = const Duration(minutes: 1);
+
+  /// [reconnectBaseDelay] doubled [failures] times, at most [reconnectMaxDelay].
+  @visibleForTesting
+  static Duration reconnectDelay(int failures) {
+    var delay = reconnectBaseDelay;
+    for (var i = 0; i < failures && delay < reconnectMaxDelay; i++) {
+      delay *= 2;
+    }
+    return delay > reconnectMaxDelay ? reconnectMaxDelay : delay;
+  }
 
   VpnEngine get engine => _engine ??= _engineOverride ?? VpnEngine.forPlatform(_store);
 
@@ -184,7 +205,7 @@ class V2rayBloc {
       unawaited(Future.delayed(launchConnectDelay, () {
         if (_state.isClosed) return;
         final c = value.connection;
-        if (!c.isConnected && !c.isBusy && value.profiles.isNotEmpty) connect();
+        if (!c.isOn && !c.isBusy && value.profiles.isNotEmpty) connect();
       }));
     }
     // Refresh stale subscriptions (and the Iran rules, weekly) shortly after
@@ -226,21 +247,39 @@ class V2rayBloc {
 
   void _onEngineEvent(EngineEvent event) {
     switch (event) {
-      case EngineStopped(:final error):
-        if (value.connection.phase == ConnectionPhase.disconnected) return;
-        final dropped = value.connection;
+      case EngineStopped(:final error, :final revoked):
+        final c = value.connection;
+        if (c.phase == ConnectionPhase.disconnected || c.phase == ConnectionPhase.disconnecting) return;
+        if (c.phase == ConnectionPhase.connecting) {
+          // The connect in progress fails with it (see [_connect]).
+          _stoppedWhileConnecting = error ?? 'The VPN stopped right after starting';
+          return;
+        }
+        // Already down (a failed connect): nothing changes.
+        if (!c.isConnected && !c.reconnecting) return;
         _stopWatching();
+        if (!revoked && value.settings.autoReconnect && c.profileId != null) {
+          _coreStopped(c, error);
+          return;
+        }
+        _endReconnecting();
         _emit(value.copyWith(
           connection: V2rayConnection(
             phase: error == null ? ConnectionPhase.disconnected : ConnectionPhase.failed,
-            profileId: value.connection.profileId,
-            profileName: value.connection.profileName,
+            profileId: c.profileId,
+            profileName: c.profileName,
             error: error,
           ),
         ));
         onConnectionChanged?.call();
         unawaited(_serial(_enforceKillSwitch));
-        _afterDrop(dropped, error);
+        final name = c.profileName ?? 'The VPN';
+        _notify(
+            'VPN disconnected',
+            revoked
+                ? '$name was turned off outside IRNet (another VPN app, or Android\'s VPN settings).'
+                : (error == null ? '$name stopped.' : '$name stopped: $error'),
+            id: 'vpn-state');
       case EngineTraffic():
         if (!value.connection.isConnected) return;
         _emit(value.copyWith(
@@ -300,18 +339,125 @@ class V2rayBloc {
     if (id != null && id != c.activeProfileId) _emit(value.copyWith(connection: c.withActive(id)));
   }
 
-  /// A request through the VPN; two failures in a row reconnect it.
+  /// A request through the VPN; two failures in a row start reconnecting.
   Future<void> checkHealth() async {
     final c = value.connection;
-    if (!c.isConnected || !value.settings.autoReconnect) return;
+    if (!c.isConnected || c.reconnecting || !value.settings.autoReconnect) return;
     if (await engine.probe()) {
       _healthFailures = 0;
       return;
     }
-    if (!value.connection.isConnected || ++_healthFailures < 2) return;
+    final now = value.connection;
+    if (!now.isConnected || now.reconnecting || ++_healthFailures < 2) return;
     _healthFailures = 0;
-    _notify('VPN not responding', 'Reconnecting to ${c.profileName ?? 'the server'}…', id: 'vpn-state');
-    await connect(c.profileId);
+    _startReconnecting(now, notice: 'VPN not responding', error: 'The VPN isn\'t answering');
+  }
+
+  // ───────────────────────────── reconnecting ─────────────────────────────
+  //
+  // Until it works again or the user connects, disconnects or picks another
+  // config, the VPN stays on:
+  //  - a core that runs but doesn't answer (a bad line) keeps running, so
+  //    traffic stays in the tunnel; IRNet only checks again, with backoff
+  //    (Xray follows network and route changes by itself);
+  //  - a core that stopped is started again at once, then with backoff;
+  //  - the kill switch counts it as on, so it never cuts the network that
+  //    the next attempt needs.
+
+  /// Starts reconnecting [c] (still connected when it only stopped
+  /// answering). [notice]: the notification title, or quiet (after sleep).
+  void _startReconnecting(V2rayConnection c, {String? notice, String? error}) {
+    _stopWatching();
+    _endReconnecting();
+    _reconnectAnnounced = notice != null;
+    if (notice != null) _notify(notice, 'Reconnecting to ${c.profileName ?? 'the server'}…', id: 'vpn-state');
+    _emit(value.copyWith(connection: c.withReconnecting(true, error: error)));
+    _scheduleRetry(c.isConnected ? reconnectDelay(0) : Duration.zero);
+  }
+
+  /// The core stopped by itself: start it again right away, since traffic
+  /// has no tunnel meanwhile, and back off if it keeps stopping.
+  void _coreStopped(V2rayConnection c, String? error) {
+    if (!c.reconnecting) {
+      _endReconnecting();
+      _reconnectAnnounced = true;
+      _notify('VPN disconnected', 'Reconnecting to ${c.profileName ?? 'the VPN'}…', id: 'vpn-state');
+    }
+    _emit(value.copyWith(
+      connection: V2rayConnection(
+        phase: ConnectionPhase.failed,
+        profileId: c.profileId,
+        profileName: c.profileName,
+        mode: c.mode,
+        error: error ?? 'The VPN stopped',
+        reconnecting: true,
+      ),
+    ));
+    onConnectionChanged?.call();
+    _scheduleRetry(_restarts == 0 ? Duration.zero : reconnectDelay(_restarts - 1));
+  }
+
+  void _scheduleRetry(Duration delay) {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(delay, () => unawaited(_retry()));
+  }
+
+  /// One reconnect attempt: starts the core if it's down, then checks that
+  /// the VPN answers; schedules the next one if not.
+  Future<void> _retry() async {
+    if (_retryRunning) return;
+    _retryRunning = true;
+    try {
+      var c = value.connection;
+      if (!c.reconnecting || c.isBusy) return;
+      if (!c.isConnected) {
+        _restarts++;
+        _silentChecks = 0;
+        await _connect(c.profileId, auto: true);
+        c = value.connection;
+        if (!c.reconnecting) return; // the user took over
+        if (!c.isConnected) {
+          if (_restarts == 3 && !_reconnectAnnounced) {
+            _reconnectAnnounced = true;
+            _notify('VPN not reconnected',
+                'Still trying to reconnect to ${c.profileName ?? 'the VPN'}: ${c.error ?? 'unknown error'}',
+                id: 'vpn-state');
+          }
+          _scheduleRetry(reconnectDelay(_restarts - 1));
+          return;
+        }
+      }
+      if (await engine.probe()) {
+        _reconnected();
+        return;
+      }
+      c = value.connection;
+      // The user took over, or the core stopped meanwhile (which restarts it).
+      if (!c.reconnecting || !c.isConnected) return;
+      _scheduleRetry(reconnectDelay(_silentChecks++));
+    } finally {
+      _retryRunning = false;
+    }
+  }
+
+  /// The VPN answers again.
+  void _reconnected() {
+    final c = value.connection;
+    if (!c.reconnecting || !c.isConnected) return;
+    final announced = _reconnectAnnounced;
+    _endReconnecting();
+    _emit(value.copyWith(connection: c.withReconnecting(false)));
+    _startWatching();
+    if (announced) _notify('VPN reconnected', 'Connected to ${c.profileName ?? 'the VPN'}.', id: 'vpn-state');
+  }
+
+  /// Forgets the reconnect in progress (it ended, or the user took over).
+  void _endReconnecting() {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _restarts = 0;
+    _silentChecks = 0;
+    _reconnectAnnounced = false;
   }
 
   // ───────────────────────────── stop on sleep ─────────────────────────────
@@ -319,72 +465,55 @@ class V2rayBloc {
   /// The connection "Stop on sleep" took down, to bring back on wake.
   String? _sleepResumeId;
 
-  @visibleForTesting
-  static List<Duration> wakeRetryDelays = const [Duration(seconds: 5), Duration(seconds: 15)];
-
   /// The computer is going to sleep ("Stop on sleep" on): disconnect, and
   /// remember to reconnect on wake. Not a drop, so no notification.
   Future<void> stopForSleep() async {
     final c = value.connection;
-    if (!c.isConnected && c.phase != ConnectionPhase.connecting) return;
+    if (!c.isOn) return;
     _sleepResumeId = c.profileId;
     await disconnect();
   }
 
-  /// Woke up: reconnect what [stopForSleep] stopped, once the network is
-  /// back, unless the user connected or disconnected meanwhile.
+  /// Woke up: bring back what [stopForSleep] stopped, quietly, and keep
+  /// trying until it works, unless the user connected meanwhile.
   Future<void> resumeAfterSleep() async {
     final id = _sleepResumeId;
     _sleepResumeId = null;
     if (id == null) return;
     // With the kill switch's network cut, connecting turns it back on itself.
     if (!value.networkCut) await _waitForNetwork();
-    for (var attempt = 0;; attempt++) {
-      final c = value.connection;
-      if (c.isConnected || c.isBusy) return;
-      await connect(id);
-      if (value.connection.isConnected) return;
-      if (attempt >= wakeRetryDelays.length) break;
-      await Future<void>.delayed(wakeRetryDelays[attempt]);
-      // The user dealt with it (disconnected, picked another config).
-      if (value.connection.phase != ConnectionPhase.failed) return;
-    }
-    _notify('VPN not reconnected', 'Couldn\'t reconnect after sleep: ${value.connection.error ?? 'unknown error'}',
-        id: 'vpn-state');
+    final c = value.connection;
+    if (c.isOn || c.isBusy) return;
+    _stopWatching();
+    _endReconnecting();
+    _emit(value.copyWith(
+      connection: V2rayConnection(
+        phase: ConnectionPhase.failed,
+        profileId: id,
+        profileName: _nameOf(id),
+        mode: value.mode,
+        reconnecting: true,
+      ),
+    ));
+    await _retry();
   }
 
-  /// After sleep or a network change: check the connection soon, and
-  /// reconnect on the first failure.
+  /// After sleep or a network change: check the connection soon. A
+  /// reconnect in progress tries again now instead of at its next step.
   void onNetworkChanged() {
-    if (!value.connection.isConnected) return;
+    final c = value.connection;
+    if (c.reconnecting) {
+      _scheduleRetry(const Duration(seconds: 3));
+      return;
+    }
+    if (!c.isConnected) return;
     _healthFailures = 1;
     Future.delayed(const Duration(seconds: 5), checkHealth);
   }
 
-  void _afterDrop(V2rayConnection dropped, String? error) {
-    final name = dropped.profileName ?? 'the VPN';
-    if (!value.settings.autoReconnect || _reconnectAttempts >= reconnectDelays.length) {
-      _reconnectAttempts = 0;
-      _notify('VPN disconnected', error == null ? '$name stopped.' : '$name stopped: $error',
-          id: 'vpn-state');
-      return;
-    }
-    final delay = reconnectDelays[_reconnectAttempts++];
-    if (_reconnectAttempts == 1) {
-      _notify('VPN disconnected', 'Reconnecting to $name…', id: 'vpn-state');
-    }
-    _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(delay, () async {
-      final c = value.connection;
-      if (c.isConnected || c.isBusy) return;
-      await _connect(dropped.profileId, reconnecting: true);
-      if (value.connection.isConnected) {
-        _reconnectAttempts = 0;
-        _notify('VPN reconnected', 'Connected to ${value.connection.profileName ?? name}.', id: 'vpn-state');
-      } else {
-        _afterDrop(dropped, value.connection.error);
-      }
-    });
+  String? _nameOf(String id) {
+    final group = AutoSelect.groupOf(id);
+    return group != null ? autoName(group) : value.profileById(id)?.name;
   }
 
   void _notify(String title, String body, {String? id}) {
@@ -715,16 +844,13 @@ class V2rayBloc {
     final c = value.connection;
     _emit(value.copyWith(selectedId: id));
     await _save();
-    if ((c.isConnected || c.phase == ConnectionPhase.connecting) && c.profileId != id) {
+    if (c.isOn && c.profileId != id) {
       await connect(id);
     }
   }
 
-  Future<void> toggle() {
-    final phase = value.connection.phase;
-    if (phase == ConnectionPhase.connected || phase == ConnectionPhase.connecting) return disconnect();
-    return connect();
-  }
+  /// Off while it's on, reconnecting included; on otherwise.
+  Future<void> toggle() => value.connection.isOn ? disconnect() : connect();
 
   /// The configs of a group's Auto entry: usable ones, fastest first
   /// (untested next, failed last), at most [AutoSelect.maxServers].
@@ -746,13 +872,18 @@ class V2rayBloc {
   String autoName(String groupId) =>
       'Auto · ${groupId == manualGroup ? 'My configs' : (value.subscriptionById(groupId)?.title ?? 'Subscription')}';
 
-  Future<void> connect([String? id]) => _connect(id, reconnecting: false);
+  Future<void> connect([String? id]) => _connect(id);
 
-  Future<void> _connect(String? id, {required bool reconnecting}) => _serial(() async {
-        if (!reconnecting) {
-          _reconnectTimer?.cancel();
-          _reconnectAttempts = 0;
+  /// [auto]: a reconnect attempt (see [_retry]), which keeps the connection
+  /// marked as reconnecting; a connect by the user ends the reconnect.
+  Future<void> _connect(String? id, {bool auto = false}) => _serial(() async {
+        if (!auto) {
+          _endReconnecting();
+        } else if (!value.connection.reconnecting) {
+          return; // the user disconnected or connected meanwhile
         }
+        // Still reconnecting (turning auto-reconnect off ends it mid-attempt).
+        bool still() => auto && value.connection.reconnecting;
         final wanted = id ?? value.selectedId;
         final String targetId;
         final String targetName;
@@ -763,17 +894,17 @@ class V2rayBloc {
           targetName = autoName(group);
           profiles = autoCandidates(group);
           if (profiles.isEmpty) {
-            _fail(targetId, targetName, 'No usable configs in this group to choose from');
+            _fail(targetId, targetName, 'No usable configs in this group to choose from', gaveUp: auto);
             return;
           }
         } else {
           final target = value.profileById(wanted) ?? fastest() ?? value.profiles.where((p) => p.isUsable).firstOrNull;
           if (target == null) {
-            _fail(null, null, 'Add a config first');
+            _fail(null, null, 'Add a config first', gaveUp: auto);
             return;
           }
           if (!target.isUsable) {
-            _fail(target.id, target.name, target.problem!);
+            _fail(target.id, target.name, target.problem!, gaveUp: auto);
             return;
           }
           targetId = target.id;
@@ -781,7 +912,7 @@ class V2rayBloc {
           profiles = [target];
         }
         if (value.unsupportedReason != null) {
-          _fail(targetId, targetName, value.unsupportedReason!);
+          _fail(targetId, targetName, value.unsupportedReason!, gaveUp: auto);
           return;
         }
         final mode = value.mode;
@@ -789,7 +920,11 @@ class V2rayBloc {
         _emit(value.copyWith(
           selectedId: targetId,
           connection: V2rayConnection(
-              phase: ConnectionPhase.connecting, profileId: targetId, profileName: targetName, mode: mode),
+              phase: ConnectionPhase.connecting,
+              profileId: targetId,
+              profileName: targetName,
+              mode: mode,
+              reconnecting: still()),
         ));
         unawaited(_save());
         try {
@@ -800,6 +935,7 @@ class V2rayBloc {
             await _waitForNetwork();
           }
           final s = value.settings;
+          _stoppedWhileConnecting = null;
           final session = await engine.connect(
             profiles,
             ConnectOptions(
@@ -810,6 +946,8 @@ class V2rayBloc {
               bypassApps: s.bypassApps,
             ),
           );
+          final stopped = _stoppedWhileConnecting;
+          if (stopped != null) throw VpnException(stopped);
           _autoProfiles = profiles.length > 1 ? profiles : const [];
           _emit(value.copyWith(
             connection: V2rayConnection(
@@ -823,13 +961,15 @@ class V2rayBloc {
               systemProxy: session.systemProxy,
               note: session.note,
               mode: mode,
+              reconnecting: still(),
             ),
           ));
           _startWatching();
-          _logConnect(mode, auto: group != null, reconnect: reconnecting, ok: true);
+          _logConnect(mode, auto: group != null, reconnect: auto, ok: true);
         } catch (e) {
-          _fail(targetId, targetName, e is VpnException ? e.message : e.toString());
-          _logConnect(mode, auto: group != null, reconnect: reconnecting, ok: false);
+          _fail(targetId, targetName, e is VpnException ? e.message : e.toString(), reconnecting: still(), mode: mode);
+          // A reconnect that keeps failing tries every minute: count it once.
+          if (!auto || _restarts <= 1) _logConnect(mode, auto: group != null, reconnect: auto, ok: false);
         }
         onConnectionChanged?.call();
         await _enforceKillSwitch();
@@ -845,15 +985,29 @@ class V2rayBloc {
         'result': ok ? 'ok' : 'failed',
       });
 
-  void _fail(String? id, String? name, String error) {
+  /// [reconnecting]: an attempt that failed, with more to come. [gaveUp]: a
+  /// reconnect that can't go on (no config to connect to), so it ends here
+  /// and says so.
+  void _fail(String? id, String? name, String error, {bool reconnecting = false, bool gaveUp = false, VpnMode? mode}) {
+    final wasReconnecting = value.connection.reconnecting;
     _emit(value.copyWith(
-      connection: V2rayConnection(phase: ConnectionPhase.failed, profileId: id, profileName: name, error: error),
+      connection: V2rayConnection(
+        phase: ConnectionPhase.failed,
+        profileId: id,
+        profileName: name,
+        error: error,
+        mode: mode,
+        reconnecting: reconnecting,
+      ),
     ));
+    if (gaveUp && wasReconnecting) {
+      _endReconnecting();
+      _notify('VPN not reconnected', 'IRNet stopped trying to reconnect: $error', id: 'vpn-state');
+    }
   }
 
   Future<void> disconnect() => _serial(() async {
-        _reconnectTimer?.cancel();
-        _reconnectAttempts = 0;
+        _endReconnecting();
         _stopWatching();
         if (value.connection.phase == ConnectionPhase.disconnected) return;
         final c = value.connection;
@@ -933,7 +1087,9 @@ class V2rayBloc {
   /// way up); back on once the kill switch is turned off.
   Future<void> _enforceKillSwitch() async {
     final c = value.connection;
-    final up = c.isConnected || c.isBusy;
+    // Reconnecting counts as up: cutting the network would only stop the
+    // reconnect, and the tunnel is still there while it's only silent.
+    final up = c.isOn || c.isBusy;
     if (value.settings.killSwitch && !up && !value.networkCut) {
       await _cutNetwork();
     } else if (!value.settings.killSwitch && value.networkCut) {
@@ -1021,7 +1177,22 @@ class V2rayBloc {
 
   Future<void> setConnectOnLaunch(bool on) => _updateSettings(value.settings.copyWith(connectOnLaunch: on));
 
-  Future<void> setAutoReconnect(bool on) => _updateSettings(value.settings.copyWith(autoReconnect: on));
+  /// Turning it off also stops a reconnect in progress: a VPN that's up
+  /// stays up as it is; one that's down stays down (and the kill switch,
+  /// if on, now cuts the network).
+  Future<void> setAutoReconnect(bool on) async {
+    await _updateSettings(value.settings.copyWith(autoReconnect: on));
+    final c = value.connection;
+    if (on || !c.reconnecting) return;
+    _endReconnecting();
+    _emit(value.copyWith(connection: c.withReconnecting(false, error: c.isConnected ? null : c.error)));
+    if (c.isConnected) {
+      _startWatching();
+    } else {
+      onConnectionChanged?.call();
+      await _serial(_enforceKillSwitch);
+    }
+  }
 
   Future<void> setNotify(bool on) => _updateSettings(value.settings.copyWith(notify: on));
 

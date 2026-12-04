@@ -554,9 +554,15 @@ class V2rayConnection {
     this.downloaded,
     this.mode,
     this.activeProfileId,
+    this.reconnecting = false,
   });
 
   final ConnectionPhase phase;
+
+  /// IRNet is bringing the VPN back by itself, until it answers again or
+  /// the user connects or disconnects. Meanwhile it counts as on: the
+  /// tunnel stays up while it is only silent, and the kill switch holds off.
+  final bool reconnecting;
 
   /// In Auto: the config Xray is using right now, when the platform reports it.
   final String? activeProfileId;
@@ -595,7 +601,32 @@ class V2rayConnection {
   bool get isConnected => phase == ConnectionPhase.connected;
   bool get isBusy => phase == ConnectionPhase.connecting || phase == ConnectionPhase.disconnecting;
 
+  /// On, or on its way (back): what Connect / Disconnect toggles.
+  bool get isOn => isConnected || phase == ConnectionPhase.connecting || reconnecting;
+
   static const idle = V2rayConnection();
+
+  /// This connection while IRNet brings it back ([reconnecting] on), with
+  /// [error] as the latest reason, or off again.
+  V2rayConnection withReconnecting(bool on, {String? error}) => V2rayConnection(
+        phase: phase,
+        profileId: profileId,
+        profileName: profileName,
+        since: since,
+        error: error,
+        httpProxy: httpProxy,
+        udpProxy: udpProxy,
+        socksProxy: socksProxy,
+        systemProxy: systemProxy,
+        note: note,
+        uploadSpeed: uploadSpeed,
+        downloadSpeed: downloadSpeed,
+        uploaded: uploaded,
+        downloaded: downloaded,
+        mode: mode,
+        activeProfileId: activeProfileId,
+        reconnecting: on,
+      );
 
   V2rayConnection withActive(String? id) => V2rayConnection(
         phase: phase,
@@ -614,6 +645,7 @@ class V2rayConnection {
         downloaded: downloaded,
         mode: mode,
         activeProfileId: id,
+        reconnecting: reconnecting,
       );
 
   V2rayConnection withTraffic({int? uploadSpeed, int? downloadSpeed, int? uploaded, int? downloaded}) =>
@@ -634,6 +666,7 @@ class V2rayConnection {
         downloaded: downloaded,
         mode: mode,
         activeProfileId: activeProfileId,
+        reconnecting: reconnecting,
       );
 }
 

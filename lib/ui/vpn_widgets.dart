@@ -553,6 +553,7 @@ class VpnHeroCard extends StatelessWidget {
     final profile = target.profile;
     final auto = target.groupId != null;
     final (word, color) = switch (c.phase) {
+      _ when c.reconnecting => ('Reconnecting…', AppColors.warn),
       ConnectionPhase.connected => ('Connected', AppColors.good),
       ConnectionPhase.connecting => ('Connecting…', AppColors.warn),
       ConnectionPhase.disconnecting => ('Disconnecting…', AppColors.warn),
@@ -574,9 +575,10 @@ class VpnHeroCard extends StatelessWidget {
             children: [
               _PowerButton(
                 phase: c.phase,
+                reconnecting: c.reconnecting,
                 size: compact ? 58 : 68,
                 label: true,
-                onPressed: state.unsupportedReason != null || (state.profiles.isEmpty && !c.isConnected)
+                onPressed: state.unsupportedReason != null || (state.profiles.isEmpty && !c.isOn)
                     ? null
                     : bloc.v2ray.toggle,
               ),
@@ -651,7 +653,12 @@ class VpnHeroCard extends StatelessWidget {
             const SizedBox(height: 12),
             _Note(c.note!, color: AppColors.warn),
           ],
-          if (c.phase == ConnectionPhase.failed && c.error != null) ...[
+          if (c.reconnecting) ...[
+            const SizedBox(height: 12),
+            _Note(
+                [if (c.error != null) c.error!, 'IRNet keeps trying until it\'s back. Disconnect stops it.'].join('\n'),
+                color: AppColors.warn),
+          ] else if (c.phase == ConnectionPhase.failed && c.error != null) ...[
             const SizedBox(height: 12),
             _Note(c.error!, color: AppColors.bad),
           ],
@@ -763,8 +770,17 @@ class _ConnectedDetails extends StatelessWidget {
 }
 
 class _PowerButton extends StatelessWidget {
-  const _PowerButton({required this.phase, required this.size, required this.onPressed, this.label = false});
+  const _PowerButton({
+    required this.phase,
+    required this.size,
+    required this.onPressed,
+    this.label = false,
+    this.reconnecting = false,
+  });
   final ConnectionPhase phase;
+
+  /// IRNet is bringing the VPN back: it looks busy, and a tap disconnects.
+  final bool reconnecting;
   final double size;
   final VoidCallback? onPressed;
 
@@ -773,10 +789,12 @@ class _PowerButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final connected = phase == ConnectionPhase.connected;
-    final busy = phase == ConnectionPhase.connecting || phase == ConnectionPhase.disconnecting;
-    final failed = phase == ConnectionPhase.failed;
-    final action = connected || phase == ConnectionPhase.connecting ? 'Disconnect' : 'Connect';
+    final connected = phase == ConnectionPhase.connected && !reconnecting;
+    final busy = reconnecting || phase == ConnectionPhase.connecting || phase == ConnectionPhase.disconnecting;
+    final failed = phase == ConnectionPhase.failed && !reconnecting;
+    final action = reconnecting || phase == ConnectionPhase.connected || phase == ConnectionPhase.connecting
+        ? 'Disconnect'
+        : 'Connect';
     final button = Tooltip(
       message: label ? '' : action,
       // The glow is painted here, outside the Material: ink decorations are
@@ -2145,9 +2163,11 @@ class VpnSummaryCard extends StatelessWidget {
         final sub = s.subscriptionById(target.groupId ?? profile?.subscriptionId);
         final delay = profile == null ? null : s.delays[profile.id];
         final cut = s.networkCut && !c.isConnected && !c.isBusy;
+        final live = c.isConnected && !c.reconnecting;
         final (word, color, soft, icon) = cut
             ? ('Network off', AppColors.bad, AppColors.badSoft, Icons.block)
             : switch (c.phase) {
+                _ when c.reconnecting => ('Reconnecting', AppColors.warn, AppColors.warnSoft, Icons.sync_rounded),
                 ConnectionPhase.connected => ('Connected', AppColors.good, AppColors.goodSoft, Icons.lock_rounded),
                 ConnectionPhase.connecting => ('Connecting', AppColors.warn, AppColors.warnSoft, Icons.sync_rounded),
                 ConnectionPhase.disconnecting => ('Disconnecting', AppColors.warn, AppColors.warnSoft, Icons.sync_rounded),
@@ -2175,11 +2195,13 @@ class VpnSummaryCard extends StatelessWidget {
           ].join(' · ');
         }
 
-        final canToggle = s.unsupportedReason == null && (s.profiles.isNotEmpty || c.isConnected);
+        final canToggle = s.unsupportedReason == null && (s.profiles.isNotEmpty || c.isOn);
+        // Why it's down, or why it's reconnecting.
+        final problem = c.reconnecting || c.phase == ConnectionPhase.failed ? c.error : null;
         final button = AppButton(
-          label: c.isConnected || c.phase == ConnectionPhase.connecting ? 'Disconnect' : 'Connect',
+          label: c.isOn ? 'Disconnect' : 'Connect',
           icon: Icons.power_settings_new,
-          kind: c.isConnected || c.phase == ConnectionPhase.connecting ? AppButtonKind.outline : AppButtonKind.primary,
+          kind: c.isOn ? AppButtonKind.outline : AppButtonKind.primary,
           height: 36,
           onPressed: canToggle && !c.isBusy
               ? bloc.v2ray.toggle
@@ -2188,17 +2210,17 @@ class VpnSummaryCard extends StatelessWidget {
 
         return AppCard(
           onTap: onTap,
-          color: c.isConnected ? Color.alphaBlend(AppColors.good.withValues(alpha: 0.19), AppColors.card) : null,
-          borderColor: c.isConnected ? AppColors.good.withValues(alpha: 0.65) : AppColors.line,
+          color: live ? Color.alphaBlend(AppColors.good.withValues(alpha: 0.19), AppColors.card) : null,
+          borderColor: live ? AppColors.good.withValues(alpha: 0.65) : AppColors.line,
           child: Row(
             children: [
               IconTile(
                 icon: icon,
                 size: 44,
                 iconSize: 24,
-                radius: c.isConnected ? 22 : 13,
-                color: c.isConnected ? AppColors.onAccent : color,
-                background: c.isConnected ? AppColors.good : soft,
+                radius: live ? 22 : 13,
+                color: live ? AppColors.onAccent : color,
+                background: live ? AppColors.good : soft,
               ),
               const SizedBox(width: 13),
               Expanded(
@@ -2224,14 +2246,14 @@ class VpnSummaryCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: AppText.ui(14, FontWeight.w600, AppColors.text),
                     ),
-                    if (usageText != null || (c.phase == ConnectionPhase.failed && c.error != null)) ...[
+                    if (usageText != null || problem != null) ...[
                       const SizedBox(height: 3),
                       Text(
-                        c.phase == ConnectionPhase.failed && c.error != null ? c.error! : usageText!,
+                        problem ?? usageText!,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: AppText.ui(
-                            11, FontWeight.w400, c.phase == ConnectionPhase.failed ? AppColors.bad : AppColors.text2),
+                        style: AppText.ui(11, FontWeight.w400,
+                            problem == null ? AppColors.text2 : (c.reconnecting ? AppColors.warn : AppColors.bad)),
                       ),
                     ],
                   ],
@@ -2242,6 +2264,7 @@ class VpnSummaryCard extends StatelessWidget {
                 if (compact)
                   _PowerButton(
                     phase: c.phase,
+                    reconnecting: c.reconnecting,
                     size: 44,
                     onPressed: canToggle && !c.isBusy
                         ? bloc.v2ray.toggle

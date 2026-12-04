@@ -33,11 +33,20 @@ sealed class EngineEvent {
   const EngineEvent();
 }
 
-/// The connection ended without being asked to (core crash, VPN revoked,
-/// stopped from the Android notification).
+/// The connection ended without IRNet asking (the core crashed or was
+/// killed), or Android revoked it.
 class EngineStopped extends EngineEvent {
-  const EngineStopped([this.error]);
+  const EngineStopped([this.error]) : revoked = false;
+
+  /// Android took the VPN away: another VPN app started, or the user turned
+  /// it off in the system settings. Their choice, so IRNet doesn't take it
+  /// back.
+  const EngineStopped.revoked()
+      : error = null,
+        revoked = true;
+
   final String? error;
+  final bool revoked;
 }
 
 class EngineTraffic extends EngineEvent {
@@ -316,7 +325,7 @@ class DesktopVpnEngine implements VpnEngine {
     }
     final os = Platform.isWindows ? 'windows' : (Platform.isMacOS ? 'macos' : 'linux');
     final http = await LocalPorts.pick(preferredHttpPort);
-    final pinned = await _pinServerAddresses(candidates);
+    final pinned = await pinServerAddresses(candidates);
     final profiles = pinned.profiles;
     final resolved = Platform.isLinux && await _linuxResolvedActive();
     final config = XrayConfigBuilder.tunnel(profiles.first,
@@ -403,20 +412,42 @@ class DesktopVpnEngine implements VpnEngine {
     );
   }
 
+  /// Each server name's addresses from its last lookup that worked.
+  static final _knownAddresses = <String, List<String>>{};
+
+  @visibleForTesting
+  static void forgetKnownAddresses() => _knownAddresses.clear();
+
   /// The servers' addresses, looked up while DNS still works normally, so
-  /// the core never needs the tunnel to find its own servers. In Auto,
-  /// servers whose names don't resolve are left out.
-  static Future<({List<V2rayProfile> profiles, Map<String, List<String>> hosts})> _pinServerAddresses(
-      List<V2rayProfile> profiles) async {
+  /// the core never needs the tunnel to find its own servers. A name that
+  /// doesn't resolve in time keeps the addresses it had last time: an
+  /// automatic reconnect starts when the line is at its worst, and once a
+  /// lookup there took 21 s against the 8 s allowed. In Auto, servers with
+  /// no address at all are left out.
+  @visibleForTesting
+  static Future<({List<V2rayProfile> profiles, Map<String, List<String>> hosts})> pinServerAddresses(
+      List<V2rayProfile> profiles,
+      {Future<List<InternetAddress>> Function(String host) lookup = InternetAddress.lookup,
+      Duration timeout = const Duration(seconds: 8)}) async {
     final hosts = <String, List<String>>{};
     final kept = <V2rayProfile>[];
-    await Future.wait(profiles.map((p) async {
-      if (ShareLinkParser.parseIpv4(p.address) != null || p.address.contains(':')) return;
-      if (hosts.containsKey(p.address)) return;
+    final names = {
+      for (final p in profiles)
+        if (ShareLinkParser.parseIpv4(p.address) == null && !p.address.contains(':')) p.address,
+    };
+    await Future.wait(names.map((name) async {
       try {
-        final found = await InternetAddress.lookup(p.address).timeout(const Duration(seconds: 8));
-        if (found.isNotEmpty) hosts[p.address] = found.map((a) => a.address).toList();
+        final found = await lookup(name).timeout(timeout);
+        if (found.isNotEmpty) {
+          hosts[name] = _knownAddresses[name] = [for (final a in found) a.address];
+          return;
+        }
       } catch (_) {}
+      final known = _knownAddresses[name];
+      if (known != null) {
+        debugPrint('V2Ray: $name did not resolve; using its last known addresses');
+        hosts[name] = known;
+      }
     }));
     for (final p in profiles) {
       final literal = ShareLinkParser.parseIpv4(p.address) != null || p.address.contains(':');
@@ -600,14 +631,16 @@ class AndroidVpnEngine implements VpnEngine {
   void _onStatusEvent(dynamic e) {
     if (e is! Map) return;
     int n(Object? v) => v is int ? v : int.tryParse('$v') ?? 0;
-    _onStatus(V2RayStatus(
-      duration: '${e['duration'] ?? ''}',
-      uploadSpeed: n(e['uploadSpeed']),
-      downloadSpeed: n(e['downloadSpeed']),
-      upload: n(e['upload']),
-      download: n(e['download']),
-      state: '${e['state'] ?? 'DISCONNECTED'}',
-    ));
+    _onStatus(
+        V2RayStatus(
+          duration: '${e['duration'] ?? ''}',
+          uploadSpeed: n(e['uploadSpeed']),
+          downloadSpeed: n(e['downloadSpeed']),
+          upload: n(e['upload']),
+          download: n(e['download']),
+          state: '${e['state'] ?? 'DISCONNECTED'}',
+        ),
+        revoked: e['revoked'] == true);
   }
 
   Future<FlutterV2ray> _ensurePlugin() async {
@@ -626,7 +659,8 @@ class AndroidVpnEngine implements VpnEngine {
     return plugin;
   }
 
-  void _onStatus(V2RayStatus status) {
+  /// [revoked]: the plugin's onRevoke stopped the VPN (VpnStatusStream.kt).
+  void _onStatus(V2RayStatus status, {bool revoked = false}) {
     final connected = status.state == 'CONNECTED';
     if (connected) {
       final waiting = _waitingForConnect;
@@ -641,7 +675,7 @@ class AndroidVpnEngine implements VpnEngine {
     } else if (status.state == 'DISCONNECTED' && _running && _waitingForConnect == null) {
       _running = false;
       unawaited(store.saveRecovery(null));
-      _events.add(const EngineStopped());
+      _events.add(revoked ? const EngineStopped.revoked() : const EngineStopped());
     }
   }
 
@@ -732,7 +766,7 @@ class AndroidVpnEngine implements VpnEngine {
     final xrayTun = tunnel && await _clonedApps();
     final Map<String, dynamic> config;
     if (xrayTun) {
-      final pinned = await DesktopVpnEngine._pinServerAddresses(profiles);
+      final pinned = await DesktopVpnEngine.pinServerAddresses(profiles);
       config = XrayConfigBuilder.androidTunnel(pinned.profiles.first,
           socksPort: socks,
           httpPort: http,

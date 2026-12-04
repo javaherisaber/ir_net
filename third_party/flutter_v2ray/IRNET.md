@@ -36,6 +36,12 @@ example app, docs and Gradle wrapper are left out.
    IRNet only builds such configs on phones with a clone profile, Android 12+
    and Linux 5.7+ (unprivileged SO_BINDTODEVICE).
 
+3. **Revoked VPN** (`V2rayVPNService.onRevoke`, `V2rayCoreManager.stopRevoked`):
+   when Android takes the VPN away (another VPN app starts, or the user turns
+   it off in the system's VPN settings), the status broadcasts carry
+   `REVOKED`. IRNet reconnects a VPN that stopped by itself, never giving up,
+   but not one the user turned off outside the app.
+
 ## Updating
 
 When moving to a newer flutter_v2ray, copy its `lib/`, `android/` (minus

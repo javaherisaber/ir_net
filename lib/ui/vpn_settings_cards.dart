@@ -28,8 +28,9 @@ class _BehaviourCard extends StatelessWidget {
           const Divider(height: 1, color: AppColors.line),
           _toggleRow(
             'Reconnect automatically',
-            'Checks the connection every minute and after sleep or a network change, and reconnects when it '
-                'stops working or drops.',
+            'Checks the connection every minute and after sleep or a network change. When it stops answering, '
+                'the VPN stays on while IRNet checks again; when it drops, IRNet starts it again. It keeps trying, '
+                'waiting longer each time (up to a minute), until it works or you disconnect.',
             s.autoReconnect,
             bloc.v2ray.setAutoReconnect,
           ),

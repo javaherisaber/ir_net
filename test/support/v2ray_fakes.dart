@@ -17,6 +17,9 @@ class FakeEngine implements VpnEngine {
   int disconnects = 0;
   Object? failWith;
 
+  /// Every [connect] call, failed ones included.
+  int attempts = 0;
+
   /// What [probe] answers; a function so tests can count calls.
   bool Function() probeResult = () => true;
   int probes = 0;
@@ -47,6 +50,7 @@ class FakeEngine implements VpnEngine {
 
   @override
   Future<EngineSession> connect(List<V2rayProfile> profiles, ConnectOptions options) async {
+    attempts++;
     if (failWith != null) throw failWith!;
     connects.add(FakeConnect(profiles, options));
     return EngineSession(httpProxy: options.mode == VpnMode.tunnel ? null : '127.0.0.1:10809', systemProxy: true);

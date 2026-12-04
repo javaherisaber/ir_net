@@ -38,6 +38,8 @@ class VpnStatusStream(private val context: Context) : EventChannel.StreamHandler
                             "downloadSpeed" to intent.getLongExtra("DOWNLOAD_SPEED", 0),
                             "upload" to intent.getLongExtra("UPLOAD_TRAFFIC", 0),
                             "download" to intent.getLongExtra("DOWNLOAD_TRAFFIC", 0),
+                            // Android took the VPN away (vendored plugin's onRevoke patch).
+                            "revoked" to intent.getBooleanExtra("REVOKED", false),
                         )
                     )
                 } catch (e: Exception) {
