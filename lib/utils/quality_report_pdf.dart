@@ -9,6 +9,8 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../data/call_quality.dart';
+import '../data/path_check.dart';
+import '../data/path_history.dart';
 import '../data/quality.dart';
 import '../data/quality_report.dart';
 import '../ui/charts.dart' show niceCeil, timeTicks;
@@ -83,6 +85,9 @@ class _C {
 
   static const good = PdfColor.fromInt(0xFF0CA30C);
   static const warn = PdfColor.fromInt(0xFFF0A30A);
+
+  /// [warn] dark enough for text on white.
+  static const warnInk = PdfColor.fromInt(0xFFB7791F);
   static const bad = PdfColor.fromInt(0xFFD03B3B);
   static const goodSoft = PdfColor.fromInt(0xFFE7F6E7);
   static const warnSoft = PdfColor.fromInt(0xFFFDF3DC);
@@ -733,16 +738,23 @@ class _ReportPdf {
     return [
       _titled(
         'Weakest periods',
-        note: 'Time buckets that scored below Good, worst first',
+        note: 'Below Good, or poor on ping, jitter, loss or uptime; worst first, with the hop to blame',
         worst.isEmpty
-            ? _empty('No period scored below Good.')
+            ? _empty('No weak period: every period scored Good or better.')
             : _table(
-                headers: const ['Period', ..._statHeaders],
-                flex: const [2.6, ..._statFlex],
+                headers: const ['Period · where it broke', ..._statHeaders],
+                flex: const [3.6, ..._statFlex],
                 rows: [
                   for (final b in worst)
                     [
-                      pw.Text(binLabel(b.start, r.binSeconds), style: _ui(7.4, font: fonts.medium)),
+                      pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text(binLabel(b.start, r.binSeconds), style: _ui(7.4, font: fonts.medium)),
+                          pw.SizedBox(height: 2),
+                          _blame(r.blameOf(b)),
+                        ],
+                      ),
                       ..._statCells(b.stats),
                     ],
                 ],
@@ -750,6 +762,26 @@ class _ReportPdf {
       ),
       pw.SizedBox(height: 18),
     ];
+  }
+
+  /// "Router: the Wi-Fi to the router lost 30% of pings", "Not checked".
+  pw.Widget _blame(PathMinute? lead) {
+    final color = switch (lead?.problem) {
+      null || PathProblem.measuring || PathProblem.cantBypass => _C.ink3,
+      PathProblem.fine => _C.good,
+      PathProblem.localWeak || PathProblem.lineWeak || PathProblem.vpnWeak => _C.warnInk,
+      _ => _C.bad,
+    };
+    return pw.RichText(
+      maxLines: 3,
+      text: pw.TextSpan(
+        style: _ui(6.4, color: _C.ink2, lineSpacing: 1.2),
+        children: [
+          pw.TextSpan(text: _t(pathVerdictLabel(lead)), style: _ui(6.4, font: fonts.bold, color: color)),
+          if (lead != null) pw.TextSpan(text: _t(': ${lead.reason}')),
+        ],
+      ),
+    );
   }
 
   List<pw.Widget> _callTestsSection() {
@@ -816,6 +848,10 @@ class _ReportPdf {
       ('Servers',
           'Measurements are grouped by public exit IP (the VPN server or ISP), located with ip-api.com. '
               'Exit IPs of one /24 subnet (/64 for IPv6) count as one server, since VPNs often rotate between them.'),
+      ('Where it broke',
+          'While the "Where it breaks" card is open, plus a minute, IRNet pings the router and checks the line '
+              'abroad around any VPN. Each period names the hop blamed the longest in it: the router (Wi-Fi / LAN), '
+              'the line or the VPN. "Not checked": the card wasn\'t open then.'),
       ('Status dots',
           'Good / fair limits: ping 120 / 250 ms, jitter 20 / 50 ms, loss 1 / 5 %, real delay 300 / 800 ms, '
               'uptime 99.5 / 98 %. Beyond them: poor.'),

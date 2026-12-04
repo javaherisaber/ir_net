@@ -139,6 +139,9 @@ class PathMonitor {
 
   /// Probes are held (a phone with IRNet in the background).
   bool get paused => _paused;
+
+  /// The system is asleep: what was measured is old news.
+  bool get asleep => _asleep;
   PhysicalLink? get link => _link;
 
   /// The link has been looked up at least once.

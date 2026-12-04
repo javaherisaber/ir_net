@@ -1,4 +1,5 @@
 import 'call_quality.dart';
+import 'path_history.dart';
 import 'quality.dart';
 
 /// A run of consecutive minutes in which connectivity was lost completely.
@@ -28,6 +29,8 @@ class QualityReport {
     required this.minutes,
     required this.servers,
     required this.callTests,
+    this.pathBins = const {},
+    this.pathMinutes = const [],
     this.samples = const [],
     this.selected,
     this.current,
@@ -56,6 +59,13 @@ class QualityReport {
 
   /// Every stored minute of the period, for all servers.
   final List<QualityWindow> minutes;
+
+  /// What "Where it breaks" blamed in each of [bins], by bin start; a bin
+  /// without an entry wasn't checked.
+  final Map<int, PathBin> pathBins;
+
+  /// Every stored "Where it breaks" verdict minute of the period.
+  final List<PathMinute> pathMinutes;
 
   /// Metadata per exit IP.
   final Map<String, ServerInfo> servers;
@@ -92,6 +102,8 @@ class QualityReport {
       binSeconds: binSeconds,
       rows: fixedRows,
       bins: bins,
+      pathBins: pathBins,
+      pathMinutes: pathMinutes,
       minutes: minutes,
       servers: servers.map((ip, info) => MapEntry(ip, fix(info))),
       callTests: callTests,
@@ -165,19 +177,26 @@ class QualityReport {
     return result;
   }();
 
-  /// Buckets that scored below "Good", worst first. A bucket with only a
-  /// few probes in it has no verdict and is not one of them.
-  List<QualityBin> worstPeriods({int limit = 6}) {
+  /// Weak buckets ([QualityStats.weak]: below "Good", or poor on ping,
+  /// jitter, loss or uptime), worst first. A bucket with only a few probes
+  /// in it has no verdict and is not one of them.
+  List<QualityBin> worstPeriods({int limit = 6}) => weakPeriods.take(limit).toList();
+
+  /// Every weak bucket, worst first.
+  late final List<QualityBin> weakPeriods = () {
     final poor = [
       for (final b in bins)
-        if ((b.stats.verdict?.value ?? 100) < 75) b,
+        if (b.stats.weak) b,
     ];
     poor.sort((a, b) {
       final byScore = a.stats.verdict!.value.compareTo(b.stats.verdict!.value);
       return byScore != 0 ? byScore : (b.stats.lossPercent ?? 0).compareTo(a.stats.lossPercent ?? 0);
     });
-    return poor.take(limit).toList();
-  }
+    return poor;
+  }();
+
+  /// The verdict that explains bucket [bin]: null when it wasn't checked.
+  PathMinute? blameOf(QualityBin bin) => pathBins[bin.start]?.lead;
 
   /// Call tests on the report's scope, newest first.
   List<CallTestResult> get scopeCallTests => selected == null

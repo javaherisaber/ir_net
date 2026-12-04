@@ -19,6 +19,46 @@ enum SeriesStyle {
   /// Event markers (e.g. lost probes): a dot on the baseline plus a faint
   /// vertical rule. Only the point time matters.
   marks,
+
+  /// A dot on the baseline alone (e.g. weak stretches that open details).
+  /// Only the point time matters.
+  dots,
+}
+
+/// Where a pointer at [dx] lands on a chart [width] wide showing [from]–[to]:
+/// the nearest of [times] (sorted), and whether the pointer is close enough
+/// to that point to click it (within half a [step] of it, or [minReach]
+/// pixels on a crowded chart). Null without points or room to plot.
+({double t, bool inReach})? chartHit(
+  List<double> times, {
+  required double dx,
+  required double width,
+  required double from,
+  required double to,
+  required double step,
+  double minReach = 12,
+}) {
+  if (times.isEmpty) return null;
+  final plotWidth = width - PanelPainter.leftPad - PanelPainter.rightPad;
+  if (plotWidth <= 0) return null;
+  final span = math.max(1.0, to - from);
+  final fraction = ((dx - PanelPainter.leftPad) / plotWidth).clamp(0.0, 1.0);
+  final t = from + fraction * span;
+  // Binary search for the nearest point time.
+  var lo = 0, hi = times.length - 1;
+  while (lo < hi) {
+    final mid = (lo + hi) ~/ 2;
+    if (times[mid] < t) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  var best = times[lo];
+  if (lo > 0 && (t - times[lo - 1]).abs() < (best - t).abs()) best = times[lo - 1];
+  final x = PanelPainter.leftPad + (best - from) / span * plotWidth;
+  final reach = math.max(minReach, plotWidth * step / span / 2);
+  return (t: best, inReach: (x - dx).abs() <= reach);
 }
 
 class ChartPoint {
@@ -112,6 +152,8 @@ class TimeChart extends StatefulWidget {
     required this.tooltipTitle,
     required this.tooltipLines,
     this.dimmed = false,
+    this.isTappable,
+    this.onPointTap,
   });
 
   final double from;
@@ -127,6 +169,13 @@ class TimeChart extends StatefulWidget {
   /// Holds the previous render at reduced opacity while data reloads.
   final bool dimmed;
 
+  /// The points a click (or tap) opens with [onPointTap]; elsewhere it only
+  /// shows the tooltip. Null: none.
+  final bool Function(double t)? isTappable;
+
+  /// A tappable point was clicked or tapped at [globalPosition].
+  final void Function(double t, Offset globalPosition)? onPointTap;
+
   @override
   State<TimeChart> createState() => _TimeChartState();
 }
@@ -135,6 +184,9 @@ class _TimeChartState extends State<TimeChart> {
   double? _hoverT;
   Offset? _pointer;
   List<double> _times = const [];
+
+  /// The mouse is over a point that opens details.
+  bool _clickable = false;
 
   static const _tooltipWidth = 196.0;
 
@@ -163,31 +215,36 @@ class _TimeChartState extends State<TimeChart> {
     _times = set.toList()..sort();
   }
 
+  ({double t, bool inReach})? _hit(Offset position, double width) => chartHit(_times,
+      dx: position.dx, width: width, from: widget.from, to: widget.to, step: widget.step);
+
+  /// The point under [position] opens details.
+  bool _tappableAt(({double t, bool inReach})? hit) =>
+      hit != null && hit.inReach && widget.onPointTap != null && (widget.isTappable?.call(hit.t) ?? false);
+
   void _hover(Offset position, double width) {
-    if (_times.isEmpty) return;
-    final plotWidth = width - PanelPainter.leftPad - PanelPainter.rightPad;
-    if (plotWidth <= 0) return;
-    final fraction = ((position.dx - PanelPainter.leftPad) / plotWidth).clamp(0.0, 1.0);
-    final t = widget.from + fraction * (widget.to - widget.from);
-    // Binary search for the nearest point time.
-    var lo = 0, hi = _times.length - 1;
-    while (lo < hi) {
-      final mid = (lo + hi) ~/ 2;
-      if (_times[mid] < t) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-    var best = _times[lo];
-    if (lo > 0 && (t - _times[lo - 1]).abs() < (best - t).abs()) best = _times[lo - 1];
+    final hit = _hit(position, width);
+    if (hit == null) return;
     setState(() {
-      _hoverT = best;
+      _hoverT = hit.t;
       _pointer = position;
+      _clickable = _tappableAt(hit);
     });
   }
 
-  void _clear() => setState(() => _hoverT = null);
+  void _tap(TapUpDetails details, double width) {
+    final hit = _hit(details.localPosition, width);
+    if (!_tappableAt(hit)) return;
+    // The details say all the tooltip does: hide it rather than leave it
+    // peeking out from under them (the rule still marks the point).
+    setState(() => _pointer = null);
+    widget.onPointTap!(hit!.t, details.globalPosition);
+  }
+
+  void _clear() => setState(() {
+        _hoverT = null;
+        _clickable = false;
+      });
 
   @override
   Widget build(BuildContext context) {
@@ -213,11 +270,13 @@ class _TimeChartState extends State<TimeChart> {
         ));
       }
       return MouseRegion(
+        cursor: _clickable ? SystemMouseCursors.click : MouseCursor.defer,
         onHover: (e) => _hover(e.localPosition, width),
         onExit: (_) => _clear(),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapDown: (d) => _hover(d.localPosition, width),
+          onTapUp: widget.onPointTap == null ? null : (d) => _tap(d, width),
           onHorizontalDragUpdate: (d) => _hover(d.localPosition, width),
           child: Stack(
             clipBehavior: Clip.none,
@@ -297,7 +356,9 @@ class LegendItem extends StatelessWidget {
     final key = switch (style) {
       SeriesStyle.columns => Container(
           width: 10, height: 10, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(2))),
-      SeriesStyle.marks => Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+      SeriesStyle.marks ||
+      SeriesStyle.dots =>
+        Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
       _ => Container(width: 14, height: 2.5, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(2))),
     };
     return Row(
@@ -417,7 +478,7 @@ class PanelPainter extends CustomPainter {
       }
     }
     for (final s in panel.series) {
-      if (s.style == SeriesStyle.marks) continue;
+      if (s.style == SeriesStyle.marks || s.style == SeriesStyle.dots) continue;
       for (final p in s.points) {
         if (p.t < from || p.t > to) continue;
         maxValue = math.max(maxValue, (s.band ? p.hi : null) ?? p.y ?? 0);
@@ -452,6 +513,7 @@ class PanelPainter extends CustomPainter {
     }
     for (final s in panel.series) {
       if (s.style == SeriesStyle.marks) _marks(canvas, plot, s, x);
+      if (s.style == SeriesStyle.dots) _marks(canvas, plot, s, x, rule: false);
     }
     if (hoverT != null) _crosshair(canvas, plot, x, y);
     canvas.restore();
@@ -579,8 +641,8 @@ class PanelPainter extends CustomPainter {
     return false;
   }
 
-  void _marks(Canvas canvas, Rect plot, ChartSeries s, double Function(double) x) {
-    final rule = Paint()
+  void _marks(Canvas canvas, Rect plot, ChartSeries s, double Function(double) x, {bool rule = true}) {
+    final rulePaint = Paint()
       ..color = s.color.withValues(alpha: 0.22)
       ..strokeWidth = 1;
     final dot = Paint()..color = s.color;
@@ -588,7 +650,7 @@ class PanelPainter extends CustomPainter {
     for (final p in s.points) {
       if (p.y == null || p.t < from || p.t > to) continue;
       final cx = x(p.t).roundToDouble() + 0.5;
-      canvas.drawLine(Offset(cx, plot.top), Offset(cx, plot.bottom), rule);
+      if (rule) canvas.drawLine(Offset(cx, plot.top), Offset(cx, plot.bottom), rulePaint);
       final c = Offset(cx, plot.bottom - 1);
       canvas.drawCircle(c, 5.5, ring);
       canvas.drawCircle(c, 3.5, dot);
@@ -695,4 +757,51 @@ double niceBytes(double value) {
     times: [for (var t = first.toDouble(); t <= to; t += step) t],
     step: step,
   );
+}
+
+/// Opens [child] next to [anchor] (a global position, such as where a chart
+/// point was clicked), over a light scrim: a click or tap outside, Escape or
+/// the back button closes it. [width] at most, less on narrow screens.
+Future<void> showChartPopover(BuildContext context, {required Offset anchor, required Widget child, double width = 320}) =>
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Close',
+      barrierColor: const Color(0x40000000),
+      transitionDuration: const Duration(milliseconds: 120),
+      pageBuilder: (context, _, __) => SafeArea(
+        child: CustomSingleChildLayout(
+          delegate: _PopoverLayout(anchor, width),
+          child: Material(type: MaterialType.transparency, child: child),
+        ),
+      ),
+      transitionBuilder: (context, animation, _, child) => FadeTransition(opacity: animation, child: child),
+    );
+
+class _PopoverLayout extends SingleChildLayoutDelegate {
+  _PopoverLayout(this.anchor, this.width);
+
+  final Offset anchor;
+  final double width;
+  static const _margin = 12.0;
+  static const _gap = 14.0;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) => BoxConstraints(
+        maxWidth: math.max(0, math.min(width, constraints.maxWidth - 2 * _margin)),
+        maxHeight: math.max(0, constraints.maxHeight - 2 * _margin),
+      );
+
+  @override
+  Offset getPositionForChild(Size size, Size child) {
+    // Beside the point, right of it where there's room; otherwise left.
+    var x = anchor.dx + _gap;
+    if (x + child.width > size.width - _margin) x = anchor.dx - _gap - child.width;
+    x = x.clamp(_margin, math.max(_margin, size.width - _margin - child.width));
+    final y = (anchor.dy - child.height / 2).clamp(_margin, math.max(_margin, size.height - _margin - child.height));
+    return Offset(x, y.toDouble());
+  }
+
+  @override
+  bool shouldRelayout(_PopoverLayout old) => old.anchor != anchor || old.width != width;
 }

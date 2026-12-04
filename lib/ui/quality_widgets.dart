@@ -1,9 +1,13 @@
 import 'package:country_flags/country_flags.dart';
 import 'package:flutter/material.dart';
 import 'package:ir_net/data/call_quality.dart';
+import 'package:ir_net/data/path_check.dart';
+import 'package:ir_net/data/path_history.dart';
 import 'package:ir_net/data/quality.dart';
 import 'package:ir_net/main.dart';
 import 'package:ir_net/quality_bloc.dart';
+import 'package:ir_net/utils/platform.dart';
+import 'package:ir_net/utils/quality_export.dart' show binLabel;
 
 import 'call_widgets.dart';
 import 'charts.dart';
@@ -1042,16 +1046,21 @@ class _QualityHistoryCardState extends State<QualityHistoryCard> {
   }
 }
 
-/// Score, latency and loss as small multiples on one time axis.
+/// Score, latency and loss as small multiples on one time axis. A weak
+/// point opens what it was, and which hop "Where it breaks" blamed then.
 class QualityHistoryChart extends StatelessWidget {
   const QualityHistoryChart({super.key, required this.data});
   final QualityDashboard data;
+
+  /// "click" with a mouse, "tap" on a phone.
+  static String get _press => PlatformUtils.isMobile ? 'tap' : 'click';
 
   @override
   Widget build(BuildContext context) {
     final bin = data.binSeconds.toDouble();
     final byTime = {for (final b in data.bins) b.start + bin / 2: b};
     double c(QualityBin b) => b.start + bin / 2;
+    final weak = {for (final b in data.bins) if (b.stats.weak) c(b)};
     final score = [for (final b in data.bins) ChartPoint(c(b), b.stats.score?.value.toDouble())];
     final ping = [
       for (final b in data.bins)
@@ -1070,7 +1079,16 @@ class QualityHistoryChart extends StatelessWidget {
           title: 'Quality score',
           height: 96,
           yMax: 100,
-          series: [ChartSeries(label: 'Score', color: AppColors.accent, points: score, style: SeriesStyle.area)],
+          series: [
+            ChartSeries(label: 'Score', color: AppColors.accent, points: score, style: SeriesStyle.area),
+            if (weak.isNotEmpty)
+              ChartSeries(
+                label: 'Weak · $_press for why',
+                color: AppColors.warn,
+                points: [for (final t in weak) ChartPoint(t, 0)],
+                style: SeriesStyle.dots,
+              ),
+          ],
         ),
         ChartPanel(
           title: 'Calls (MOS)',
@@ -1100,11 +1118,31 @@ class QualityHistoryChart extends StatelessWidget {
         ),
       ],
       tooltipTitle: (t) => formatBin(t - bin / 2, data.binSeconds),
+      isTappable: weak.contains,
+      onPointTap: (t, at) {
+        final b = byTime[t];
+        if (b == null) return;
+        showChartPopover(
+          context,
+          anchor: at,
+          child: QualityPointDetails(
+            bin: b,
+            binSeconds: data.binSeconds,
+            path: data.pathBins[b.start],
+            checkable: data.pathCheckable,
+            onClose: () => Navigator.of(context, rootNavigator: true).maybePop(),
+          ),
+        );
+      },
       tooltipLines: (t) {
-        final s = byTime[t]?.stats;
+        final b = byTime[t];
+        final s = b?.stats;
         if (s == null) return const [];
         final score = s.score;
         return [
+          if (weak.contains(t))
+            TooltipLine('weak · $_press for why', pathVerdictLabel(data.pathBins[b!.start]?.lead),
+                color: AppColors.warn, key: TooltipKey.dot),
           TooltipLine('Score${score == null ? '' : ' · ${score.grade.label}'}',
               score == null ? '--' : '${score.value}', color: AppColors.accent),
           TooltipLine(
@@ -1120,6 +1158,183 @@ class QualityHistoryChart extends StatelessWidget {
         ];
       },
     );
+  }
+}
+
+/// A weak point of the history chart: its time, numbers, and the hop "Where
+/// it breaks" blamed then (or that it wasn't checked).
+class QualityPointDetails extends StatelessWidget {
+  const QualityPointDetails(
+      {super.key, required this.bin, required this.binSeconds, this.path, this.checkable = true, this.onClose});
+
+  final QualityBin bin;
+  final int binSeconds;
+
+  /// What "Where it breaks" showed in this bin; null when it didn't run.
+  final PathBin? path;
+
+  /// This device can run "Where it breaks" (not iOS or the web, where an
+  /// unchecked point mustn't say the card wasn't open);
+  /// [QualityDashboard.pathCheckable].
+  final bool checkable;
+  final VoidCallback? onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = bin.stats;
+    final score = s.verdict ?? s.score;
+    final lead = path?.lead;
+    final tone = _tone(lead);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 8, 6, 14),
+      decoration: BoxDecoration(
+        color: AppColors.card2,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.line2),
+        boxShadow: const [BoxShadow(color: Color(0x80000000), blurRadius: 18, offset: Offset(0, 6))],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(binLabel(bin.start, binSeconds),
+                    style: AppText.ui(12, FontWeight.w600, AppColors.text2)),
+              ),
+              IconButton(
+                onPressed: onClose,
+                tooltip: 'Close',
+                visualDensity: VisualDensity.compact,
+                iconSize: 16,
+                icon: const Icon(Icons.close, color: AppColors.text3),
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  Text(score == null ? '--' : '${score.value}', style: AppText.mono(18, FontWeight.w600, AppColors.text)),
+                  const SizedBox(width: 8),
+                  GradePill(score),
+                ]),
+                _figure('ping', formatMs(s.latency), _metricColor(QualityMetric.ping, s.latency)),
+                _figure('jitter', formatMs(s.jitter), _metricColor(QualityMetric.jitter, s.jitter)),
+                _figure('loss', formatPercent(s.lossPercent), _metricColor(QualityMetric.loss, s.lossPercent)),
+                if ((s.uptimePercent ?? 100) < 100)
+                  _figure('uptime', formatPercent(s.uptimePercent), _metricColor(QualityMetric.uptime, s.uptimePercent)),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          const Divider(height: 1, thickness: 1, color: AppColors.line),
+          const SizedBox(height: 12),
+          const Overline('Where it broke'),
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(color: tone.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(8)),
+                  child: Icon(_icon(lead), size: 17, color: tone),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(pathVerdictTitle(lead), style: AppText.ui(13, FontWeight.w600, AppColors.text)),
+                      const SizedBox(height: 3),
+                      Text(_sentence(lead != null ? lead.reason : (checkable ? pathNotChecked : pathCantCheck)),
+                          style: AppText.ui(12, FontWeight.w400, AppColors.text2, height: 1.4)),
+                      if (path != null) ...[
+                        const SizedBox(height: 6),
+                        Text(_coverage(path!), style: AppText.ui(11, FontWeight.w400, AppColors.text3, height: 1.4)),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _figure(String label, String value, Color color) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(width: 6, height: 6, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+          const SizedBox(width: 5),
+          Text(value, style: AppText.mono(12, FontWeight.w600, AppColors.text)),
+          const SizedBox(width: 4),
+          Text(label, style: AppText.ui(11, FontWeight.w400, AppColors.text3)),
+        ],
+      );
+
+  static String _sentence(String s) {
+    if (s.isEmpty) return s;
+    final text = s[0].toUpperCase() + s.substring(1);
+    return text.endsWith('.') ? text : '$text.';
+  }
+
+  /// "Checked 4m of 10m · Router 3m · None 1m".
+  String _coverage(PathBin path) {
+    String d(double seconds) => formatDuration(Duration(seconds: seconds.round()));
+    // What was monitored of the bin, and at least what was checked.
+    final monitored = bin.stats.monitoredSeconds < binSeconds ? bin.stats.monitoredSeconds : binSeconds.toDouble();
+    final span = monitored > path.checkedSeconds ? monitored : path.checkedSeconds;
+    final byLabel = <String, double>{};
+    for (final v in path.verdicts) {
+      byLabel.update(pathVerdictLabel(v), (t) => t + v.seconds, ifAbsent: () => v.seconds);
+    }
+    final parts = [
+      'Checked ${d(path.checkedSeconds)} of ${d(span)}',
+      if (byLabel.length > 1)
+        for (final e in byLabel.entries.toList()..sort((a, b) => b.value.compareTo(a.value))) '${e.key} ${d(e.value)}',
+    ];
+    return parts.join(' · ');
+  }
+
+  static IconData _icon(PathMinute? lead) {
+    if (lead == null) return Icons.remove_circle_outline;
+    return switch (lead.blame) {
+      PathHop.router => Icons.router_outlined,
+      PathHop.line => Icons.public,
+      PathHop.vpn => Icons.vpn_lock_outlined,
+      null => switch (lead.problem) {
+          PathProblem.offline => Icons.wifi_off,
+          PathProblem.fine => Icons.check_circle_outline,
+          _ => Icons.help_outline,
+        },
+    };
+  }
+
+  static Color _tone(PathMinute? lead) {
+    if (lead == null) return AppColors.text3;
+    return switch (lead.problem) {
+      PathProblem.offline ||
+      PathProblem.local ||
+      PathProblem.nothingAnswers ||
+      PathProblem.line ||
+      PathProblem.international ||
+      PathProblem.vpn =>
+        AppColors.bad,
+      PathProblem.localWeak || PathProblem.lineWeak || PathProblem.vpnWeak => AppColors.warn,
+      PathProblem.fine => AppColors.good,
+      PathProblem.cantBypass || PathProblem.measuring => AppColors.text3,
+    };
   }
 }
 

@@ -1,6 +1,7 @@
 import 'package:sqflite_common/sqlite_api.dart';
 
 import 'call_quality.dart';
+import 'path_history.dart';
 import 'quality.dart';
 
 /// Persistence and queries for the network-quality history.
@@ -163,6 +164,65 @@ class QualityStore {
     ];
   }
 
+  /// Adds what [PathRecorder] credited to the stored verdict minutes.
+  Future<void> savePathMinutes(List<PathMinute> minutes) async {
+    if (minutes.isEmpty) return;
+    final batch = db.batch();
+    for (final m in minutes) {
+      batch.rawInsert(
+        'INSERT OR IGNORE INTO path_minute (ts, problem, blame, secs, reason) VALUES (?, ?, ?, 0, ?)',
+        [m.start, m.problem.name, m.blame?.name, m.reason],
+      );
+      batch.rawUpdate(
+        'UPDATE path_minute SET secs = secs + ?, blame = ?, reason = ? WHERE ts = ? AND problem = ?',
+        [m.seconds, m.blame?.name, m.reason, m.start, m.problem.name],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// The "Where it breaks" verdicts per [binSeconds] bucket over `[from, to)`,
+  /// by bucket start, bucketed like [history]. With [servers], only minutes
+  /// that have measurements of those servers. A bucket without an entry
+  /// wasn't checked.
+  Future<Map<int, PathBin>> pathHistory({
+    required int from,
+    required int to,
+    required int binSeconds,
+    Duration utcOffset = Duration.zero,
+    List<String>? servers,
+  }) async {
+    final offset = utcOffset.inSeconds;
+    final where = StringBuffer('ts >= ? AND ts < ?');
+    final args = <Object?>[from, to];
+    if (servers != null && servers.isNotEmpty) {
+      where.write(' AND ts IN (SELECT ts FROM quality_minute WHERE server IN '
+          '(${List.filled(servers.length, '?').join(', ')}))');
+      args.addAll(servers);
+    }
+    // With one MAX() in an aggregate, SQLite takes the bare columns (blame,
+    // reason) from the row it came from: the latest minute's.
+    final rows = await db.rawQuery(
+      'SELECT ((ts + $offset) / $binSeconds) * $binSeconds - $offset AS bin, problem, '
+      'SUM(secs) AS secs, MAX(ts) AS last_ts, blame, reason '
+      'FROM path_minute WHERE $where GROUP BY bin, problem ORDER BY bin',
+      args,
+    );
+    final verdicts = <int, List<PathMinute>>{};
+    for (final row in rows) {
+      final v = PathMinute.fromRow(row, startColumn: 'bin');
+      if (v != null && v.seconds > 0) verdicts.putIfAbsent(v.start, () => []).add(v);
+    }
+    return {for (final e in verdicts.entries) e.key: PathBin(e.key, e.value)};
+  }
+
+  /// Stored verdict minutes over `[from, to)`, oldest first.
+  Future<List<PathMinute>> pathMinutes({required int from, required int to}) async {
+    final rows = await db.rawQuery(
+        'SELECT * FROM path_minute WHERE ts >= ? AND ts < ? ORDER BY ts, secs DESC, problem', [from, to]);
+    return rows.map(PathMinute.fromRow).whereType<PathMinute>().toList();
+  }
+
   Future<void> saveCallTest(CallTestResult result) async {
     await db.insert('call_test', result.toRow(), conflictAlgorithm: ConflictAlgorithm.replace);
   }
@@ -194,6 +254,7 @@ class QualityStore {
     final cutoff = now.subtract(retention).millisecondsSinceEpoch ~/ 1000;
     await db.rawDelete('DELETE FROM quality_minute WHERE ts < ?', [cutoff]);
     await db.rawDelete('DELETE FROM call_test WHERE ts < ?', [cutoff]);
+    await db.rawDelete('DELETE FROM path_minute WHERE ts < ?', [cutoff]);
   }
 
   Future<void> clear() async {
@@ -201,6 +262,7 @@ class QualityStore {
       await txn.rawDelete('DELETE FROM quality_minute');
       await txn.rawDelete('DELETE FROM quality_server');
       await txn.rawDelete('DELETE FROM call_test');
+      await txn.rawDelete('DELETE FROM path_minute');
     });
   }
 }

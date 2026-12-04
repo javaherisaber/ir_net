@@ -15,7 +15,7 @@ class AppDatabase {
   AppDatabase._();
 
   static const fileName = 'irnet.db';
-  static const _version = 2;
+  static const _version = 3;
 
   static Future<Database>? _instance;
 
@@ -57,6 +57,7 @@ class AppDatabase {
             batch.execute('ALTER TABLE quality_minute ADD COLUMN secs REAL NOT NULL DEFAULT 0');
             batch.execute(_callTestTable);
           }
+          if (from < 3) batch.execute(_pathMinuteTable);
           await batch.commit(noResult: true);
         },
       ),
@@ -142,6 +143,7 @@ class AppDatabase {
       updated_at INTEGER NOT NULL
     )''',
     _callTestTable,
+    _pathMinuteTable,
   ];
 
   /// Simulated call tests (schema v2).
@@ -163,5 +165,19 @@ class AppDatabase {
       down_mbps REAL,
       up_mbps REAL,
       PRIMARY KEY (ts, server)
+    )''';
+
+  /// What Network quality's "Where it breaks" card blamed, minute by minute
+  /// (schema v3): one row per verdict shown in a minute, with how long it
+  /// was shown (`secs`) and its latest short reason. Minutes without a row
+  /// weren't checked.
+  static const _pathMinuteTable = '''
+    CREATE TABLE path_minute (
+      ts INTEGER NOT NULL,
+      problem TEXT NOT NULL,
+      blame TEXT,
+      secs REAL NOT NULL DEFAULT 0,
+      reason TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (ts, problem)
     )''';
 }

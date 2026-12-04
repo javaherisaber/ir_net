@@ -11,6 +11,8 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ir_net/data/app_database.dart';
+import 'package:ir_net/data/path_check.dart';
+import 'package:ir_net/data/path_history.dart';
 import 'package:ir_net/data/quality.dart';
 import 'package:ir_net/data/quality_report.dart';
 import 'package:ir_net/data/quality_store.dart';
@@ -129,7 +131,9 @@ void main() {
       for (var i = 1; i < worst.length; i++) {
         expect(worst[i].stats.score!.value, greaterThanOrEqualTo(worst[i - 1].stats.score!.value));
       }
-      expect(worst.every((b) => b.stats.score!.value < 75), isTrue);
+      expect(worst.every((b) => b.stats.weak), isTrue);
+      expect(report.weakPeriods.take(worst.length), worst);
+      expect(report.weakPeriods.length, greaterThan(worst.length), reason: 'Istanbul\'s 8 hours are weak');
       await quality.dispose();
     });
   });
@@ -168,7 +172,7 @@ void main() {
       expect(reportSummary(report), contains('No quality measurements in this period.'));
       final pdf = await buildQualityReportPdf(report, fonts);
       expect(latin1.decode(pdf.sublist(0, 5)), '%PDF-');
-      expect(ZipDecoder().decodeBytes(buildReportZip(report)).files, hasLength(6));
+      expect(ZipDecoder().decodeBytes(buildReportZip(report)).files, hasLength(7));
       await quality.dispose();
     });
 
@@ -271,9 +275,11 @@ void main() {
       await keep(reportFileName(report, 'zip'), zip);
       final entries = ZipDecoder().decodeBytes(zip).files;
       final files = {for (final f in entries) f.name: utf8.decode(f.content)};
-      expect(files.keys, ['README.txt', 'servers.csv', 'history.csv', 'minutes.csv', 'call_tests.csv', 'probes.csv']);
+      expect(files.keys,
+          ['README.txt', 'servers.csv', 'history.csv', 'minutes.csv', 'path.csv', 'call_tests.csv', 'probes.csv']);
       expect(files['README.txt'], startsWith('IRNet network quality report'));
       expect(files['README.txt'], contains('minutes.csv'));
+      expect(files['README.txt'], contains('path.csv'));
       List<String> lines(String name) => files[name]!.split('\r\n')..removeLast();
       for (final f in entries.where((f) => f.name.endsWith('.csv'))) {
         expect(f.content.sublist(0, 3), [0xEF, 0xBB, 0xBF], reason: '${f.name}: BOM so Excel reads UTF-8');
@@ -282,11 +288,75 @@ void main() {
       expect(lines('history.csv'), hasLength(report.bins.length + 1));
       expect(lines('call_tests.csv'), hasLength(3));
       expect(lines('probes.csv'), hasLength(report.samples.length + 1));
+      expect(lines('path.csv').single.replaceFirst('\uFEFF', ''), 'minute,verdict,blamed_hop,shown_s,reason',
+          reason: 'never checked');
       final servers = lines('servers.csv');
       expect(servers.first, startsWith('name,label,ips,country'));
       expect(servers, contains(startsWith('"Hetzner ""DE"", #2","Hetzner ""DE"", #2",185.220.101.12,Germany,DE,')));
       expect(servers.where((l) => l.contains(',yes,')), hasLength(1), reason: 'one current server');
       expect(reportFileName(report, 'zip'), matches(RegExp(r'^IRNet-network-quality-\d{4}-\d\d-\d\d-\d{4}\.zip$')));
+      await quality.dispose();
+    });
+
+    test('each weak period says which hop was to blame, or that it wasn\'t checked', () async {
+      final quality = await seeded();
+      final store = QualityStore(db);
+      final before = (await quality.report())!;
+      expect(before.pathBins, isEmpty);
+      expect(before.blameOf(before.worstPeriods().first), isNull);
+      expect(reportFindings(before).map((f) => f.text), contains(endsWith('Where it broke: not checked.')));
+
+      // "Where it breaks" was open during the worst period (the router lost
+      // pings) and during another weak one (the line was slow).
+      final worst = before.worstPeriods().first;
+      final other = before.weakPeriods.last;
+      await store.savePathMinutes([
+        for (var m = 0; m < 3; m++)
+          PathMinute(
+              start: worst.start + m * 60,
+              problem: PathProblem.localWeak,
+              blame: PathHop.router,
+              seconds: 60,
+              reason: 'the Wi-Fi to the router lost ${30 + m}% of pings'),
+        PathMinute(start: worst.start + 180, problem: PathProblem.fine, seconds: 30, reason: 'router and line looked fine'),
+        PathMinute(
+            start: other.start,
+            problem: PathProblem.lineWeak,
+            blame: PathHop.line,
+            seconds: 45,
+            reason: 'the line abroad was slow: 310 ms'),
+      ]);
+      final report = (await quality.report(appVersion: '2.3.0', platform: 'macOS'))!;
+      expect(report.pathMinutes, hasLength(5));
+      final lead = report.blameOf(report.worstPeriods().first)!;
+      expect(lead.blame, PathHop.router);
+      expect(lead.reason, 'the Wi-Fi to the router lost 32% of pings', reason: 'the latest minute\'s');
+      expect(report.blameOf(report.weakPeriods.last)!.blame, PathHop.line);
+
+      final findings = reportFindings(report).map((f) => f.text).toList();
+      expect(findings, contains(endsWith('Where it broke: Router (Wi-Fi / LAN); the Wi-Fi to the router lost 32% of pings.')));
+      final n = report.weakPeriods.length;
+      expect(weakPeriodBlame(report), {'Router': 1, 'Line': 1, 'Not checked': n - 2});
+      expect(findings, contains(startsWith('Where the $n weak periods broke: Router 1, Line 1, Not checked ${n - 2} '
+          '(some weren\'t checked: the “Where it breaks” check runs only while its card is on screen')));
+      expect(reportSummary(report), contains('Where it broke: Router (Wi-Fi / LAN)'));
+
+      final history = const LineSplitter().convert(historyCsv(report));
+      final header = history.first.replaceFirst('\uFEFF', '').split(',');
+      expect(header.sublist(header.length - 4), ['weak', 'where_it_broke', 'where_it_broke_reason', 'path_checked_s']);
+      final row = history.firstWhere((l) => l.startsWith(isoLocal(worst.start))).split(',');
+      expect(row.sublist(row.length - 4), ['yes', 'Router', 'the Wi-Fi to the router lost 32% of pings', '210']);
+      final unchecked = history.lastWhere((l) => l.contains(',yes,Not checked,'));
+      expect(unchecked, endsWith(',yes,Not checked,,0'));
+      final path = const LineSplitter().convert(pathCsv(report));
+      expect(path, hasLength(6));
+      expect(path, contains('${isoLocal(worst.start)},localWeak,Router,60.0,the Wi-Fi to the router lost 30% of pings'));
+      expect(path, contains('${isoLocal(other.start)},lineWeak,Line,45.0,the line abroad was slow: 310 ms'));
+
+      final pdf = await buildQualityReportPdf(report, fonts);
+      await keep('weak-periods-${reportFileName(report, 'pdf')}', pdf);
+      expect(latin1.decode(pdf.sublist(0, 5)), '%PDF-');
+      expect(pageCount(pdf), inInclusiveRange(2, 4));
       await quality.dispose();
     });
 

@@ -6,7 +6,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ir_net/data/app_database.dart';
 import 'package:ir_net/data/path_check.dart';
+import 'package:ir_net/data/path_history.dart';
+import 'package:ir_net/data/quality_store.dart';
 import 'package:ir_net/data/quality.dart';
 import 'package:ir_net/data/shared_preferences.dart';
 import 'package:ir_net/quality_bloc.dart';
@@ -16,6 +19,7 @@ import 'package:ir_net/utils/physical_link.dart';
 import 'package:ir_net/utils/quality_monitor.dart';
 import 'package:ir_net/utils/quality_probes.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// Replies (or loses, or can't send) by script; counts its calls.
 class FakeProber implements RttProber {
@@ -936,6 +940,82 @@ Available network connection services in the current set (*=enabled):
       expect(state.check!.diagnosis.problem, PathProblem.offline);
     });
 
+    test('the verdict shown is stored minute by minute while the check runs, and nothing when it doesn\'t',
+        () async {
+      AppSharedPreferences.resetCache();
+      SharedPreferences.setMockInitialValues({'flutter.qualityMonitoring': false});
+      sqfliteFfiInit();
+      final db = await AppDatabase.openAt(inMemoryDatabasePath, factory: databaseFactoryFfiNoIsolate);
+      addTearDown(db.close);
+      final store = QualityStore(db);
+      now = DateTime.now().subtract(const Duration(minutes: 30));
+      final start = now;
+      final recorded = QualityBloc(monitor: monitor, path: path, clock: () => now, database: () async => db);
+      await recorded.initialize();
+      Future<List<PathMinute>> stored() async {
+        await recorded.flush();
+        return store.pathMinutes(from: 0, to: epochSecondsOf(now) + 60);
+      }
+
+      // Network quality runs, but nobody has looked at the card: not checked.
+      monitor.interval = const Duration(hours: 1); // its timer never fires: the test drives the ticks
+      monitor.start();
+      monitor.interval = const Duration(seconds: 2);
+      lookup('203.0.113.9');
+      await ticks(5);
+      expect(await stored(), isEmpty);
+
+      // The card is on screen: what it shows is timed.
+      final sub = recorded.pathState.listen((_) {});
+      await pumpEventQueue();
+      await ticks(15);
+      var minutes = await stored();
+      expect(minutes.map((m) => m.problem).toSet(), {PathProblem.fine});
+      final fine = minutes.fold(0.0, (t, m) => t + m.seconds);
+      expect(fine, inInclusiveRange(20, 30), reason: 'about 15 ticks of 2 s, less the measuring ones');
+      expect(minutes.first.reason, 'router, line and VPN looked fine');
+
+      // The VPN fails: the outage shows at once and is stored with its hop.
+      vpnUdp.script = (_) => null;
+      vpnHttp.script = (_) => null;
+      await ticks(8);
+      // Off screen, the check keeps running for its grace minute, and so
+      // does the history.
+      await sub.cancel();
+      await ticks(8);
+      expect(path.isRunning, isTrue);
+      minutes = await stored();
+      final vpn = minutes.where((m) => m.problem == PathProblem.vpn).toList();
+      expect(vpn, isNotEmpty);
+      expect(vpn.every((m) => m.blame == PathHop.vpn), isTrue);
+      expect(vpn.last.reason, startsWith('nothing got through the VPN while the line worked'));
+      final down = vpn.fold(0.0, (t, m) => t + m.seconds);
+      expect(down, greaterThanOrEqualTo(12), reason: 'grace minute included');
+
+      // Network quality stops, and the check with it: nothing more is stored.
+      monitor.stop();
+      await pumpEventQueue();
+      expect(path.isRunning, isFalse);
+      final total = (await stored()).fold(0.0, (t, m) => t + m.seconds);
+      await ticks(5);
+      expect((await stored()).fold(0.0, (t, m) => t + m.seconds), total);
+      expect(total, lessThanOrEqualTo(now.difference(start).inSeconds));
+
+      // The dashboard and the report carry it.
+      await recorded.reload();
+      final dashboard = await recorded.dashboard.first;
+      // The VPN looks weak (losing packets) before it's called down.
+      expect(dashboard.pathBins.values.expand((b) => b.verdicts).map((v) => v.problem).toSet(),
+          containsAll([PathProblem.fine, PathProblem.vpn]));
+      expect(dashboard.pathBins.values.expand((b) => b.verdicts).every((v) => v.problem != PathProblem.measuring),
+          isTrue, reason: 'measuring is not a verdict');
+      expect(dashboard.pathCheckable, isTrue, reason: 'a minute without a verdict is one the card was closed');
+      final report = (await recorded.report())!;
+      expect(report.pathMinutes, isNotEmpty);
+      expect(report.pathBins.keys, dashboard.pathBins.keys);
+      await recorded.dispose();
+    });
+
     test('runs only while watched and Network quality is on', () async {
       AppSharedPreferences.resetCache();
       SharedPreferences.setMockInitialValues({'flutter.qualityMonitoring': false});
@@ -957,3 +1037,5 @@ Available network connection services in the current set (*=enabled):
     });
   });
 }
+
+int epochSecondsOf(DateTime t) => t.millisecondsSinceEpoch ~/ 1000;

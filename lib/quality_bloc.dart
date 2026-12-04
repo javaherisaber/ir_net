@@ -6,6 +6,7 @@ import 'package:rxdart/rxdart.dart';
 import 'data/app_database.dart';
 import 'data/call_quality.dart';
 import 'data/path_check.dart';
+import 'data/path_history.dart';
 import 'data/quality.dart';
 import 'data/quality_report.dart';
 import 'data/quality_store.dart';
@@ -143,11 +144,21 @@ class QualityDashboard {
     required this.from,
     required this.to,
     required this.currentServer,
+    this.pathBins = const {},
+    this.pathCheckable = false,
   });
 
   final QualityFilter filter;
   final List<ServerQuality> rows;
   final List<QualityBin> bins;
+
+  /// What "Where it breaks" blamed in each bin, by bin start; a bin without
+  /// an entry wasn't checked.
+  final Map<int, PathBin> pathBins;
+
+  /// This device can run "Where it breaks" (not iOS or the web), so a bin
+  /// without a verdict is one where the card wasn't open.
+  final bool pathCheckable;
   final int binSeconds;
   final int from;
   final int to;
@@ -254,6 +265,9 @@ class QualityBloc {
 
   /// Keeps the card's verdict steady while readings hover at a limit.
   final _judge = PathJudge();
+
+  /// Times the card's verdict minute by minute, for the history.
+  final _pathRecorder = PathRecorder();
 
   Stream<QualityLive> get live => _live.stream;
 
@@ -419,6 +433,7 @@ class QualityBloc {
 
   Future<void> clearHistory() async {
     monitor.takeDirtyWindows();
+    _pathRecorder.clear();
     await _store?.clear();
     final server = _server;
     if (server != null) await _store?.touchServer(server, DateTime.now());
@@ -431,9 +446,11 @@ class QualityBloc {
   Future<void> flush() async {
     final store = _store;
     final windows = monitor.takeDirtyWindows();
-    if (store == null || windows.isEmpty) return;
+    final verdicts = _pathRecorder.takePending();
+    if (store == null) return;
     try {
       await store.saveWindows(windows);
+      await store.savePathMinutes(verdicts);
     } catch (e) {
       debugPrint('Saving quality data failed: $e');
     }
@@ -462,12 +479,21 @@ class QualityBloc {
       utcOffset: now.timeZoneOffset,
       servers: servers,
     );
+    final pathBins = await store.pathHistory(
+      from: from,
+      to: to,
+      binSeconds: binSeconds,
+      utcOffset: now.timeZoneOffset,
+      servers: servers,
+    );
     // The filter may have changed while querying; only publish the latest.
     if (!identical(filter, _filter.value)) return;
     _dashboard.value = QualityDashboard(
       filter: filter,
       rows: rows,
       bins: bins,
+      pathBins: pathBins,
+      pathCheckable: path != null,
       binSeconds: binSeconds,
       from: from,
       to: to,
@@ -495,6 +521,8 @@ class QualityBloc {
       binSeconds: dashboard.binSeconds,
       rows: dashboard.rows,
       bins: dashboard.bins,
+      pathBins: dashboard.pathBins,
+      pathMinutes: await store.pathMinutes(from: dashboard.from, to: dashboard.to),
       minutes: await store.minutes(from: dashboard.from, to: dashboard.to),
       servers: servers,
       callTests: await store.callTests(limit: 1000, from: dashboard.from, to: dashboard.to),
@@ -557,9 +585,31 @@ class QualityBloc {
     if (!wanted && path.isRunning) path.stop();
   }
 
+  /// Judges the path again: for the card while it's on screen, and for the
+  /// history while the check runs (its grace minute included).
   void _emitPath() {
-    if (!_path.hasListener) return;
-    _path.value = buildPathState(_clock());
+    final path = this.path;
+    if (path == null) return;
+    final watched = _path.hasListener;
+    if (!watched && !path.isRunning && !_pathRecorder.isOpen) return;
+    final now = _clock();
+    final state = buildPathState(now);
+    _recordPath(now, state);
+    if (watched) _path.value = state;
+  }
+
+  /// Credits the verdict shown so far and starts timing [state]'s. While
+  /// the check doesn't run or is still measuring, nothing is: those minutes
+  /// stay "not checked".
+  void _recordPath(DateTime now, PathState state) {
+    final check = state.check;
+    PathMoment? shown;
+    if (state.running && !state.paused && check != null && check.diagnosis.problem != PathProblem.measuring) {
+      shown = PathMoment.of(check, local: pathLocalName(state.link));
+    }
+    // Results come every probe interval; a longer gap is a stall or a sleep.
+    _pathRecorder.maxGap = monitor.interval * 2 + const Duration(seconds: 5);
+    _pathRecorder.record(now, shown);
   }
 
   /// The path check as it stands at [now].
@@ -583,7 +633,7 @@ class QualityBloc {
           vpnName: vpnName,
           tunnelName: irnetVpn == null ? tunnel : null,
         );
-    if (!path.isRunning || path.paused || !path.linkKnown) {
+    if (!path.isRunning || path.paused || path.asleep || !path.linkKnown) {
       _judge.reset();
       return state();
     }
@@ -667,9 +717,18 @@ class QualityBloc {
     _flushTimer?.cancel();
     _reloadTimer?.cancel();
     _pathGrace?.cancel();
+    _pathRecorder.record(_clock(), null);
     path?.dispose();
     monitor.stop();
     unawaited(_callMonitor?.stop());
     await flush();
   }
 }
+
+/// What joins the device to its router, for short reasons: "the Wi-Fi to the
+/// router lost 30% of pings".
+String pathLocalName(PhysicalLink? link) => switch (link?.kind) {
+      LinkKind.wifi => 'Wi-Fi',
+      LinkKind.ethernet => 'LAN',
+      _ => 'local network',
+    };

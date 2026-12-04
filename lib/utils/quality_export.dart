@@ -7,6 +7,8 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 
 import '../data/call_quality.dart';
+import '../data/path_check.dart';
+import '../data/path_history.dart';
 import '../data/quality.dart';
 import '../data/quality_report.dart';
 import '../ui/format.dart';
@@ -214,11 +216,39 @@ List<ReportFinding> reportFindings(QualityReport r) {
   final worst = r.worstPeriods(limit: 1);
   if (worst.isNotEmpty) {
     final st = worst.first.stats;
-    out.add(ReportFinding(toneOfGrade(st.verdict!.grade),
+    out.add(ReportFinding(_worst([toneOfGrade(st.verdict!.grade), FindingTone.warn]),
         'Worst period: ${binLabel(worst.first.start, r.binSeconds)}, score ${st.verdict!.value} '
-        '(${formatPercent(st.lossPercent)} loss, ${formatMs(st.latency)} ping).'));
+        '(${formatPercent(st.lossPercent)} loss, ${formatMs(st.latency)} ping). '
+        'Where it broke: ${whereItBroke(r.blameOf(worst.first))}.'));
+  }
+  final weak = r.weakPeriods;
+  final counts = weakPeriodBlame(r);
+  if (weak.length >= 2 && counts.keys.any((label) => label != 'Not checked')) {
+    final notChecked = counts['Not checked'];
+    out.add(ReportFinding(
+        FindingTone.info,
+        'Where the ${weak.length} weak periods broke: '
+        '${[for (final e in counts.entries) '${e.key} ${e.value}'].join(', ')}'
+        '${notChecked == null ? '' : ' (${notChecked == 1 ? 'one wasn\'t' : 'some weren\'t'} checked: $pathNotChecked)'}.'));
   }
   return out;
+}
+
+/// What "Where it breaks" said about a weak stretch, for a sentence:
+/// "Router (Wi-Fi / LAN); the Wi-Fi to the router lost 30% of pings" or
+/// "not checked".
+String whereItBroke(PathMinute? lead) =>
+    lead == null ? 'not checked' : '${pathVerdictTitle(lead)}; ${lead.reason}';
+
+/// How many weak periods each verdict explains, the hops first.
+Map<String, int> weakPeriodBlame(QualityReport r) {
+  final counts = <String, int>{};
+  for (final b in r.weakPeriods) {
+    counts.update(pathVerdictLabel(r.blameOf(b)), (n) => n + 1, ifAbsent: () => 1);
+  }
+  const order = ['Router', 'Line', 'VPN', 'Offline', 'None', 'Can\'t tell', 'Not checked'];
+  int rank(String label) => order.contains(label) ? order.indexOf(label) : order.length;
+  return Map.fromEntries(counts.entries.toList()..sort((a, b) => rank(a.key).compareTo(rank(b.key))));
 }
 
 // ───────────────────────────── text summary ─────────────────────────────
@@ -368,18 +398,31 @@ String minutesCsv(QualityReport r) => _csv(
 String historyCsv(QualityReport r) => _csv(
       [
         'start', 'end', 'score', 'grade', 'ping_ms', 'ping_min_ms', 'ping_max_ms', 'jitter_ms', 'loss_pct',
-        'real_delay_ms', 'uptime_pct', 'voice_mos', 'video_mos', 'monitored_s',
+        'real_delay_ms', 'uptime_pct', 'voice_mos', 'video_mos', 'monitored_s', 'weak', 'where_it_broke',
+        'where_it_broke_reason', 'path_checked_s',
       ],
       r.bins.map((b) {
         final s = b.stats;
         final p = s.primary;
+        final path = r.pathBins[b.start];
+        final lead = path?.lead;
         return [
           isoLocal(b.start), isoLocal(b.start + r.binSeconds), s.score?.value, s.score?.grade.label,
           _num(s.latency), _num(p.rttMin), _num(p.rttMax), _num(s.jitter), _num(s.lossPercent, 2),
           _num(s.http.avgRtt), _num(s.uptimePercent, 2), _num(s.call(CallKind.voice)?.mos, 2),
-          _num(s.call(CallKind.video)?.mos, 2), s.seconds.round(),
+          _num(s.call(CallKind.video)?.mos, 2), s.seconds.round(), s.weak ? 'yes' : 'no', pathVerdictLabel(lead),
+          lead?.reason, (path?.checkedSeconds ?? 0).round(),
         ];
       }),
+    );
+
+/// Every stored "Where it breaks" verdict minute: what it blamed, for how
+/// long, and why.
+String pathCsv(QualityReport r) => _csv(
+      ['minute', 'verdict', 'blamed_hop', 'shown_s', 'reason'],
+      r.pathMinutes.map((m) => [
+            isoLocal(m.start), m.problem.name, m.blame?.label, _num(m.seconds), m.reason,
+          ]),
     );
 
 String callTestsCsv(QualityReport r) => _csv(
@@ -408,8 +451,11 @@ const _filesGuide = '''
 Files
 - servers.csv     One row per server (the exit IPs of one /24 subnet) or location: score, ping, jitter, loss,
                   real delay, uptime, call MOS.
-- history.csv     The charted history: one row per time bucket of the report's scope.
+- history.csv     The charted history: one row per time bucket of the report's scope, with whether it
+                  was weak and which hop "Where it breaks" blamed then (Router, Line, VPN), if it ran.
 - minutes.csv     Every stored minute of the period for every server (raw counters and timings).
+- path.csv        "Where it breaks" verdicts minute by minute: what was blamed, for how many seconds
+                  of the minute, and why. It runs only while its card is on screen, plus a minute.
 - call_tests.csv  Simulated calls run in the period (400 voice packets + a bandwidth check).
 - probes.csv      The latest individual probes still in memory (a few minutes).
 
@@ -426,6 +472,7 @@ Uint8List buildReportZip(QualityReport r) {
     ..addFile(ArchiveFile.string('servers.csv', serversCsv(r)))
     ..addFile(ArchiveFile.string('history.csv', historyCsv(r)))
     ..addFile(ArchiveFile.string('minutes.csv', minutesCsv(r)))
+    ..addFile(ArchiveFile.string('path.csv', pathCsv(r)))
     ..addFile(ArchiveFile.string('call_tests.csv', callTestsCsv(r)))
     ..addFile(ArchiveFile.string('probes.csv', probesCsv(r)));
   return ZipEncoder().encodeBytes(archive, modified: r.generatedAt);

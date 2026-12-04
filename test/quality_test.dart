@@ -499,7 +499,8 @@ void main() {
     final row = (await v2.rawQuery('SELECT ticks, secs FROM quality_minute')).single;
     expect(row, {'ticks': 30, 'secs': 0});
     expect(await v2.rawQuery('SELECT * FROM call_test'), isEmpty);
-    expect(await v2.getVersion(), 2);
+    expect(await v2.rawQuery('SELECT * FROM path_minute'), isEmpty);
+    expect(await v2.getVersion(), 3);
     await v2.close();
     await dir.delete(recursive: true);
   });

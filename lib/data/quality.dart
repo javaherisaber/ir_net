@@ -137,6 +137,22 @@ class QualityStats {
   /// The score once it is [conclusive]; null while still measuring (and
   /// without data).
   QualityScore? get verdict => conclusive ? score : null;
+
+  /// A weak or bad stretch: graded below Good, or poor on ping, jitter, loss
+  /// or uptime by the dashboard's limits (the score forgives a few percent
+  /// of loss on a fast line). Never with too little data for a verdict.
+  bool get weak {
+    final score = verdict;
+    if (score == null) return false;
+    return score.value < weakBelow ||
+        QualityMetric.ping.rate(latency) == MetricRating.poor ||
+        QualityMetric.jitter.rate(jitter) == MetricRating.poor ||
+        QualityMetric.loss.rate(lossPercent) == MetricRating.poor ||
+        QualityMetric.uptime.rate(uptimePercent) == MetricRating.poor;
+  }
+
+  /// Scores under this ("Good") are weak.
+  static const weakBelow = 75;
 }
 
 enum QualityGrade { excellent, good, fair, poor, bad, down }

@@ -337,6 +337,22 @@ HopReport vpnReport(QualityStats recent, QualityStats latest) {
 /// The hops a verdict can blame.
 enum PathHop { router, line, vpn }
 
+extension PathHopLabel on PathHop {
+  /// "Router", "Line", "VPN".
+  String get label => switch (this) {
+        PathHop.router => 'Router',
+        PathHop.line => 'Line',
+        PathHop.vpn => 'VPN',
+      };
+
+  /// What the hop is: "Wi-Fi / LAN", "internet line abroad", "VPN".
+  String get detail => switch (this) {
+        PathHop.router => 'Wi-Fi / LAN',
+        PathHop.line => 'internet line abroad',
+        PathHop.vpn => 'the VPN itself',
+      };
+}
+
 enum PathProblem {
   measuring,
 
@@ -823,3 +839,133 @@ PathDiagnosis _diagnose({
 }
 
 String _capitalize(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+
+// ───────────────────────────── short reasons ─────────────────────────────
+
+/// The metric [r] is worst at against [limits]: furthest over its limit (or
+/// nearest to it), among [among] and those it has numbers for.
+_Metric _worstOf(HopReport r, _Limits limits, {Iterable<_Metric> among = _Metric.values}) {
+  _Metric? worst;
+  var ratio = -1.0;
+  for (final m in among) {
+    final v = _metric(r, m);
+    if (v == null) continue;
+    final x = v / _limit(limits, m);
+    if (x > ratio) {
+      worst = m;
+      ratio = x;
+    }
+  }
+  return worst ?? (among.isEmpty ? _Metric.loss : among.first);
+}
+
+/// What made the way to the router the weak part: of the metrics that make
+/// the path weak, one the router accounts for much of ([_decide]).
+_Metric _localMetric(PathCheck c) {
+  final through = c.calls.line ? c.line : (c.vpn ?? c.line);
+  final candidates = _over(through, _pathLimits, scale: weakRelease).where((m) {
+    final total = _metric(c.line, m);
+    final mine = _metric(c.router, m);
+    return total != null && total > 0 && mine != null && mine / total >= localBlameShare * weakRelease;
+  }).toList();
+  return _worstOf(c.router, _routerLimits, among: candidates.isEmpty ? _Metric.values : candidates);
+}
+
+/// What the VPN adds most of on top of [line], against what it may add.
+_Metric _vpnMetric(HopReport vpn, HopReport line) {
+  final over = _over(vpn, _pathLimits, scale: weakRelease);
+  _Metric? worst;
+  var ratio = double.negativeInfinity;
+  for (final m in over.isEmpty ? _Metric.values : over) {
+    final x = _added(vpn, line, m) / _vpnBlame(m);
+    if (x > ratio) {
+      worst = m;
+      ratio = x;
+    }
+  }
+  return worst!;
+}
+
+double _nonNegative(double v) => v < 0 ? 0 : v;
+
+/// The verdict of [c] in a few plain words, with the number behind it, for
+/// history and reports: "the Wi-Fi to the router lost 30% of pings". It
+/// doesn't name the hop ([PathDiagnosis.blame] does) and starts lowercase.
+/// [local]: what joins the device to the router ("Wi-Fi", "LAN").
+String pathReason(PathCheck c, {String local = 'local network'}) {
+  final router = c.router;
+  final line = c.line;
+  final vpn = c.vpn;
+  switch (c.diagnosis.problem) {
+    case PathProblem.measuring:
+      return 'still measuring';
+    case PathProblem.offline:
+      return 'no Wi-Fi, Ethernet or mobile data connection';
+    case PathProblem.local:
+      return 'the router stopped answering and nothing got out';
+    case PathProblem.nothingAnswers:
+      return 'neither the router nor the internet answered';
+    case PathProblem.line:
+      return router.works ? 'the router answered, but nothing got past it' : 'nothing got past the router';
+    case PathProblem.international:
+      return vpn?.works ?? false
+          ? 'nothing abroad answered without the VPN; Iranian sites did'
+          : 'international access was cut; Iranian sites still answered';
+    case PathProblem.vpn:
+      return line.works
+          ? 'nothing got through the VPN while the line worked (${_ms(line.rtt)} abroad)'
+          : 'nothing got through the VPN, and the line around it couldn\'t be checked';
+    case PathProblem.localWeak:
+      final m = _localMetric(c);
+      final v = _metric(router, m);
+      return switch (m) {
+        _Metric.loss => 'the $local to the router lost ${_pct(v)} of pings',
+        _Metric.rtt => 'the $local to the router was slow: ${_ms(v)} a ping',
+        _Metric.jitter => 'the $local to the router was unsteady: ${_ms(v)} jitter',
+      };
+    case PathProblem.lineWeak:
+      if (!c.calls.line && vpn != null) {
+        // Weak through a VPN that adds little to its line.
+        final m = _worstOf(vpn, _pathLimits);
+        final added = _nonNegative(_added(vpn, line, m));
+        return switch (m) {
+          _Metric.loss =>
+            'the line lost ${_pct(line.loss)} of packets; the VPN added only ${_pct(added)} (${_pct(vpn.loss)} through it)',
+          _Metric.rtt => 'the line took ${_ms(line.rtt)}; the VPN added only ${_ms(added)} (${_ms(vpn.rtt)} through it)',
+          _Metric.jitter =>
+            'the line\'s jitter was ${_ms(line.jitter)}; the VPN added only ${_ms(added)} (${_ms(vpn.jitter)} through it)',
+        };
+      }
+      final m = _worstOf(line, _pathLimits);
+      final where = vpn != null ? 'the line around the VPN' : 'the line abroad';
+      return switch (m) {
+        _Metric.loss => '$where lost ${_pct(line.loss)} of packets',
+        _Metric.rtt => '$where was slow: ${_ms(line.rtt)}',
+        _Metric.jitter => '$where was unsteady: ${_ms(line.jitter)} jitter',
+      };
+    case PathProblem.vpnWeak:
+      if (vpn == null) return 'the connection through the VPN was weak';
+      if (!line.works) {
+        final m = _worstOf(vpn, _pathLimits);
+        final what = switch (m) {
+          _Metric.loss => 'lost ${_pct(vpn.loss)} of packets',
+          _Metric.rtt => 'was slow: ${_ms(vpn.rtt)}',
+          _Metric.jitter => 'was unsteady: ${_ms(vpn.jitter)} jitter',
+        };
+        return 'the path through the VPN $what; the line around it couldn\'t be checked';
+      }
+      final m = _vpnMetric(vpn, line);
+      final added = _nonNegative(_added(vpn, line, m));
+      return switch (m) {
+        _Metric.loss => 'the VPN lost ${_pct(added)} more packets than the line (${_pct(vpn.loss)} through it)',
+        _Metric.rtt => 'the VPN added ${_ms(added)} on top of the line (${_ms(vpn.rtt)} through it)',
+        _Metric.jitter => 'the VPN added ${_ms(added)} of jitter on top of the line (${_ms(vpn.jitter)} through it)',
+      };
+    case PathProblem.cantBypass:
+      return 'the line around the VPN couldn\'t be checked, so there was nothing to compare with';
+    case PathProblem.fine:
+      final hops = [if (router.health != HopHealth.absent) 'router', 'line', if (vpn != null) 'VPN'];
+      final list = hops.length == 1 ? hops.single : '${hops.sublist(0, hops.length - 1).join(', ')} and ${hops.last}';
+      return '$list looked fine';
+  }
+}
