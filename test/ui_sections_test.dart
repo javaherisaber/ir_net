@@ -169,14 +169,14 @@ Future<void> _shot(WidgetTester tester, String name) async {
   });
 }
 
-/// Claude refuses, seen from Iran; the other services accept.
+/// ChatGPT refuses, seen from Iran; the other services accept.
 class _ScriptedServices extends ServiceChecker {
   int calls = 0;
 
   @override
   Future<ServiceStatus> check(KnownService service, {String? proxy}) async {
     calls++;
-    final blocked = service.id == 'claude';
+    final blocked = service.id == 'chatgpt';
     return ServiceStatus(service,
         seen: service.traceUrl == null
             ? null
@@ -184,7 +184,7 @@ class _ScriptedServices extends ServiceChecker {
         probes: [
           for (final (i, probe) in service.probes.indexed)
             blocked
-                ? ProbeResult(probe, ServiceState.blocked, failure: LeakFailure.refused('Claude', 'HTTP 403'))
+                ? ProbeResult(probe, ServiceState.blocked, failure: LeakFailure.refused('ChatGPT', 'HTTP 403'))
                 : ProbeResult(probe, ServiceState.available, ms: 120 + 37 * i),
         ]);
   }
@@ -859,9 +859,9 @@ void main() {
     // Opening the section checks the services.
     await tester.tap(find.text('Site leaks').first);
     await settle(tester);
-    expect(checker.calls, 4);
+    expect(checker.calls, 3);
     expect(find.text('WELL-KNOWN SERVICES'), findsOneWidget);
-    expect(find.text('3 of 4 available'), findsOneWidget);
+    expect(find.text('2 of 3 available'), findsOneWidget);
     expect(find.text('Seen from Iran'), findsOneWidget);
     expect(find.text('MONITORED SITES'), findsOneWidget);
     expect(tester.getRect(find.text('WELL-KNOWN SERVICES')).top,
@@ -870,13 +870,13 @@ void main() {
 
     await tester.tap(find.text('Check now'));
     await settle(tester);
-    expect(checker.calls, 8, reason: '"Check now" doesn\'t wait for the interval');
+    expect(checker.calls, 6, reason: '"Check now" doesn\'t wait for the interval');
 
     // The Overview tile counts the services and names the one that's blocked.
     await tester.tap(find.byTooltip('Back to Overview'));
     await settle(tester);
-    expect(find.text('/ 4 OK'), findsOneWidget);
-    expect(find.text('Claude blocked · review'), findsOneWidget);
+    expect(find.text('/ 3 OK'), findsOneWidget);
+    expect(find.text('ChatGPT blocked · review'), findsOneWidget);
 
     // Phone: the screen's pill counts them too. (The same const AppShell
     // wouldn't rebuild into the phone shell, so unmount the desktop one.)
@@ -890,7 +890,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 25));
     }
     await settle(tester);
-    expect(find.text('3 / 4 OK'), findsOneWidget);
+    expect(find.text('2 / 3 OK'), findsOneWidget);
     await _shot(tester, 'leaks_phone');
     await tearDownBlocs(tester);
   });

@@ -9,15 +9,15 @@ enum ProbeRule {
   /// the API's own JSON error.
   google,
 
-  /// A web app behind Cloudflare (claude.ai, chatgpt.com). Regions it doesn't
+  /// A web app behind Cloudflare (chatgpt.com). Regions it doesn't
   /// serve are redirected to an "unavailable in your region" page or refused;
   /// a 403 that Cloudflare marks as a bot challenge still means the region
   /// was accepted.
   webApp,
 
-  /// An API that wants a key (api.anthropic.com, api.openai.com): 401 without
-  /// one, 403 from regions it doesn't serve ("Request not allowed",
-  /// "unsupported_country_region_territory").
+  /// An API that wants a key (api.openai.com): 401 without
+  /// one, 403 from regions it doesn't serve
+  /// ("unsupported_country_region_territory").
   keyedApi,
 }
 
@@ -72,17 +72,6 @@ class KnownService {
     ],
   );
 
-  static const claude = KnownService(
-    id: 'claude',
-    name: 'Claude',
-    url: 'https://claude.ai',
-    probes: [
-      ServiceProbe('https://claude.ai/', ProbeRule.webApp, method: 'HEAD'),
-      ServiceProbe('https://api.anthropic.com/v1/models', ProbeRule.keyedApi),
-    ],
-    traceUrl: 'https://claude.ai/cdn-cgi/trace',
-  );
-
   static const chatgpt = KnownService(
     id: 'chatgpt',
     name: 'ChatGPT',
@@ -109,7 +98,7 @@ class KnownService {
     ],
   );
 
-  static const all = [gemini, claude, chatgpt, google];
+  static const all = [gemini, chatgpt, google];
 }
 
 enum ServiceState { checking, available, blocked, unreachable }

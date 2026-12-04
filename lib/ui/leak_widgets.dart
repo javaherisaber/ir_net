@@ -455,7 +455,7 @@ class _FailureReasonState extends State<FailureReason> {
 
 // ───────────────────────────── well-known services ─────────────────────────────
 
-/// Gemini, Claude, ChatGPT and Firebase & Google services: whether each
+/// Gemini, ChatGPT and Firebase & Google services: whether each
 /// accepts where you appear to be. [compact] = phones.
 class ServiceLeakList extends StatelessWidget {
   const ServiceLeakList({super.key, this.compact = false, @visibleForTesting this.statuses});
@@ -582,7 +582,6 @@ class _ServiceRow extends StatelessWidget {
 
   static IconData _icon(String id) => switch (id) {
         'gemini' => Icons.auto_awesome,
-        'claude' => Icons.flare,
         'chatgpt' => Icons.chat_bubble_outline,
         'google' => Icons.local_fire_department_outlined,
         _ => Icons.public,

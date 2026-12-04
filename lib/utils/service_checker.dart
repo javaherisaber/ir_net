@@ -168,11 +168,11 @@ class ServiceChecker {
   /// Gemini's API: "User location is not supported for the API use."
   static final _unsupportedLocation = RegExp(r'location is not supported', caseSensitive: false);
 
-  /// claude.ai → claude.com/app-unavailable-in-region, and similar pages.
+  /// "App unavailable in your region" pages and similar.
   static final _unavailablePage =
       RegExp(r'unavailable-in-region|unsupported[-_]?(country|region)|not-available-in', caseSensitive: false);
 
-  /// Anthropic's "Request not allowed", OpenAI's "unsupported_country_region_territory".
+  /// OpenAI's "unsupported_country_region_territory" and similar refusals.
   static final _regionRefusal = RegExp(
       r'unsupported_country|request not allowed|not (supported|available) in your (country|region)',
       caseSensitive: false);

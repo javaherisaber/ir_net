@@ -151,7 +151,7 @@ class AppBloc with AppSystemTray {
 
   ServiceMonitor? _services;
 
-  /// Whether Gemini, Claude, ChatGPT and Firebase & Google services accept
+  /// Whether Gemini, ChatGPT and Firebase & Google services accept
   /// where IRNet's traffic appears to come from (Site leaks).
   ServiceMonitor get services =>
       _services ??= ServiceMonitor(proxy: () => _effectiveProxy, onLeakChanged: _updateCountryTrayIcon);

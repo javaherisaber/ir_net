@@ -106,25 +106,20 @@ void main() {
 
     List<ServiceStatus> services() {
       ProbeResult ok(ServiceProbe p, int ms) => ProbeResult(p, ServiceState.available, ms: ms);
-      const gemini = KnownService.gemini, claude = KnownService.claude;
-      const chatgpt = KnownService.chatgpt, google = KnownService.google;
+      const gemini = KnownService.gemini, chatgpt = KnownService.chatgpt, google = KnownService.google;
       return [
-        ServiceStatus(gemini, probes: [ok(gemini.probes[0], 312), ok(gemini.probes[1], 280)]),
-        ServiceStatus(claude, seen: const SeenFrom('2.179.164.204', 'IR'), probes: [
-          ServiceChecker.read(claude.probes[0], 'Claude',
-              const ProbeAnswer(302, location: 'https://claude.com/app-unavailable-in-region#_')),
+        ServiceStatus(gemini, refreshing: true, probes: [ok(gemini.probes[0], 312), ok(gemini.probes[1], 280)]),
+        ServiceStatus(chatgpt, seen: const SeenFrom('2.179.164.204', 'IR'), probes: [
+          ServiceChecker.read(chatgpt.probes[0], 'ChatGPT', const ProbeAnswer(403, contentType: 'text/html')),
           ServiceChecker.read(
-              claude.probes[1],
-              'Claude',
+              chatgpt.probes[1],
+              'ChatGPT',
               const ProbeAnswer(403,
                   reason: 'Forbidden',
                   contentType: 'application/json',
-                  body: '{ "error": { "type": "forbidden", "message": "Request not allowed" } }')),
+                  body: '{"error": {"code": "unsupported_country_region_territory", "message": "Country, region, '
+                      'or territory not supported", "type": "request_forbidden"}}')),
         ]),
-        ServiceStatus(chatgpt,
-            seen: const SeenFrom('45.76.91.5', 'DE'),
-            refreshing: true,
-            probes: [ok(chatgpt.probes[0], 140), ok(chatgpt.probes[1], 152)]),
         ServiceStatus(google, probes: [
           ok(google.probes[0], 210),
           ServiceChecker.read(
@@ -166,23 +161,21 @@ void main() {
     testWidgets('well-known services show each address\'s answer and where they see you', (tester) async {
       await tester.runAsync(loadFonts);
       await pumpServices(tester, const Size(760, 760), services(), compact: false);
-      expect(find.text('Available'), findsNWidgets(2));
+      expect(find.text('Available'), findsOneWidget);
       expect(find.text('Blocked'), findsNWidgets(2));
-      // Claude: being seen from Iran explains it best.
+      // ChatGPT: being seen from Iran explains it best.
       expect(find.text('Seen from Iran'), findsOneWidget);
       expect(find.textContaining('Seen from IR', findRichText: true), findsOneWidget);
-      expect(find.textContaining('Seen from DE', findRichText: true), findsOneWidget);
       // Google: the refusal comes before the timeout.
       expect(find.text('Blocked for your location'), findsOneWidget);
-      for (final host in ['claude.ai', 'api.anthropic.com', 'firebase.googleapis.com', 'developer.android.com']) {
+      for (final host in ['chatgpt.com', 'api.openai.com', 'firebase.googleapis.com', 'developer.android.com']) {
         expect(find.text(host), findsOneWidget, reason: host);
       }
       expect(find.text('312 ms'), findsOneWidget);
 
       await tester.tap(find.text('Details').first);
       await tester.pump();
-      expect(find.textContaining('app-unavailable-in-region'), findsOneWidget);
-      expect(find.textContaining('Request not allowed'), findsOneWidget);
+      expect(find.textContaining('unsupported_country_region_territory'), findsOneWidget);
       await shot(tester, 'services_desktop');
 
       await pumpServices(tester, const Size(375, 900), services(), compact: true);
@@ -192,8 +185,8 @@ void main() {
       // Before the first answers: every address waits.
       await pumpServices(tester, const Size(375, 700), [for (final s in KnownService.all) ServiceStatus(s)],
           compact: true);
-      expect(find.text('Checking…'), findsNWidgets(4));
-      expect(find.byIcon(Icons.more_horiz), findsNWidgets(10));
+      expect(find.text('Checking…'), findsNWidgets(3));
+      expect(find.byIcon(Icons.more_horiz), findsNWidgets(8));
     });
   });
 }

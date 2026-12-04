@@ -12,8 +12,7 @@ import 'package:ir_net/utils/service_checker.dart';
 void main() {
   const googlePage = ServiceProbe('https://gemini.google.com/', ProbeRule.google, method: 'HEAD');
   const googleApi = ServiceProbe('https://generativelanguage.googleapis.com/v1beta/models', ProbeRule.google);
-  const claudeApp = ServiceProbe('https://claude.ai/', ProbeRule.webApp, method: 'HEAD');
-  const anthropicApi = ServiceProbe('https://api.anthropic.com/v1/models', ProbeRule.keyedApi);
+  const chatgptApp = ServiceProbe('https://chatgpt.com/', ProbeRule.webApp, method: 'HEAD');
   const openaiApi = ServiceProbe('https://api.openai.com/v1/models', ProbeRule.keyedApi);
 
   ProbeResult read(ServiceProbe probe, ProbeAnswer answer) => ServiceChecker.read(probe, 'Svc', answer, ms: 120);
@@ -60,29 +59,26 @@ void main() {
           ServiceState.blocked);
     });
 
-    test('Claude\'s app sends unsupported regions away; a bot check still means the region passed', () {
-      final away = read(claudeApp, const ProbeAnswer(302, location: 'https://claude.com/app-unavailable-in-region#_'));
+    test('a web app that sends unsupported regions away blocks; a bot check still means the region passed', () {
+      final away = read(chatgptApp, const ProbeAnswer(302, location: 'https://example.com/app-unavailable-in-region#_'));
       expect(away.state, ServiceState.blocked);
       expect(away.failure!.detail, contains('app-unavailable-in-region'));
-      expect(read(claudeApp, const ProbeAnswer(403, challenge: true, contentType: 'text/html')).state,
+      expect(read(chatgptApp, const ProbeAnswer(403, challenge: true, contentType: 'text/html')).state,
           ServiceState.available);
-      final refused = read(claudeApp, const ProbeAnswer(403, contentType: 'text/html'));
+      final refused = read(chatgptApp, const ProbeAnswer(403, contentType: 'text/html'));
       expect(refused.state, ServiceState.blocked);
       expect(refused.failure!.title, 'Refused', reason: 'nothing says the region was the reason');
-      expect(read(claudeApp, const ProbeAnswer(200)).state, ServiceState.available);
+      expect(read(chatgptApp, const ProbeAnswer(200)).state, ServiceState.available);
     });
 
     test('APIs: 401 without a key is fine; their 403 names the region', () {
-      expect(read(anthropicApi, const ProbeAnswer(401, contentType: 'application/json')).state,
+      expect(read(openaiApi, const ProbeAnswer(401, contentType: 'application/json')).state,
           ServiceState.available);
-      final anthropic = read(anthropicApi, const ProbeAnswer(403,
-          contentType: 'application/json', body: '{ "error": { "type": "forbidden", "message": "Request not allowed" } }'));
-      expect(anthropic.state, ServiceState.blocked);
-      expect(anthropic.failure!.title, 'Blocked for your location');
       final openai = read(openaiApi, const ProbeAnswer(403,
           contentType: 'application/json',
           body: '{"error": {"code": "unsupported_country_region_territory", "message": "Country, region, or '
               'territory not supported", "type": "request_forbidden"}}'));
+      expect(openai.state, ServiceState.blocked);
       expect(openai.failure!.title, 'Blocked for your location');
       expect(read(openaiApi, const ProbeAnswer(403, contentType: 'text/html')).failure!.title, 'Refused');
 
@@ -95,13 +91,13 @@ void main() {
       final filtered = read(googlePage, const ProbeAnswer(302, location: 'http://10.10.34.34/?type=Invalid Site'));
       expect(filtered.state, ServiceState.blocked);
       expect(filtered.failure!.kind, LeakFailureKind.filtered);
-      expect(read(anthropicApi, const ProbeAnswer(451)).state, ServiceState.blocked);
+      expect(read(openaiApi, const ProbeAnswer(451)).state, ServiceState.blocked);
     });
   });
 
   group('status', () {
     test('Cloudflare\'s trace says where the service sees you', () {
-      final seen = SeenFrom.parseTrace('fl=930f40\nh=claude.ai\nip=2.179.164.204\nts=1796286632.000\n'
+      final seen = SeenFrom.parseTrace('fl=930f40\nh=chatgpt.com\nip=2.179.164.204\nts=1796286632.000\n'
           'visit_scheme=https\nloc=IR\ntls=TLSv1.3\n');
       expect(seen!.ip, '2.179.164.204');
       expect(seen.countryCode, 'IR');
@@ -111,22 +107,23 @@ void main() {
 
     test('one refusal blocks the service; being seen from Iran says why', () {
       ProbeResult ok(ServiceProbe p) => ProbeResult(p, ServiceState.available, ms: 90);
-      expect(const ServiceStatus(KnownService.claude).state, ServiceState.checking);
+      expect(const ServiceStatus(KnownService.chatgpt).state, ServiceState.checking);
 
-      final fine = ServiceStatus(KnownService.claude,
-          probes: [ok(claudeApp), ok(anthropicApi)], seen: const SeenFrom('45.76.91.5', 'DE'));
+      final fine = ServiceStatus(KnownService.chatgpt,
+          probes: [ok(chatgptApp), ok(openaiApi)], seen: const SeenFrom('45.76.91.5', 'DE'));
       expect(fine.state, ServiceState.available);
       expect(fine.failed, isFalse);
       expect(fine.failure, isNull);
 
-      final api = ServiceChecker.read(anthropicApi, 'Claude', const ProbeAnswer(403, body: 'Request not allowed'));
-      final partly = ServiceStatus(KnownService.claude, probes: [ok(claudeApp), api]);
+      final api = ServiceChecker.read(openaiApi, 'ChatGPT',
+          const ProbeAnswer(403, body: '{"error": {"code": "unsupported_country_region_territory"}}'));
+      final partly = ServiceStatus(KnownService.chatgpt, probes: [ok(chatgptApp), api]);
       expect(partly.state, ServiceState.blocked);
       expect(partly.failure!.title, 'Blocked for your location');
 
       // Even when every address answers, an Iranian address is a leak.
       final iran = ServiceStatus(KnownService.chatgpt,
-          probes: [ok(claudeApp), ok(openaiApi)], seen: const SeenFrom('2.179.164.204', 'IR'));
+          probes: [ok(chatgptApp), ok(openaiApi)], seen: const SeenFrom('2.179.164.204', 'IR'));
       expect(iran.state, ServiceState.blocked);
       expect(iran.failure!.title, 'Seen from Iran');
       expect(iran.failure!.explanation, startsWith('ChatGPT sees your Iranian address'));
@@ -147,15 +144,15 @@ void main() {
       expect(leakSummaryLine(sites, allFine), 'No leaks found');
       expect(leakSummaryLine(sites, const []), 'All sites reachable');
       expect(leakSummaryLine(sites, [const ServiceStatus(KnownService.gemini)]), 'Checking services…');
-      expect(leakSummaryLine(sites, [service(KnownService.claude, ServiceState.blocked)]), 'Claude blocked · review');
+      expect(leakSummaryLine(sites, [service(KnownService.chatgpt, ServiceState.blocked)]), 'ChatGPT blocked · review');
       expect(leakSummaryLine([LeakItem('https://a.example', status: LeakStatus.failed)], allFine),
           '1 site unreachable · review');
       expect(
           leakSummaryLine([LeakItem('https://a.example', status: LeakStatus.failed)],
               [service(KnownService.google, ServiceState.blocked)]),
           '2 possible leaks · review');
-      final counts = LeakCounts.from(sites, [...allFine.take(3), service(KnownService.google, ServiceState.blocked)]);
-      expect((counts.reachable, counts.unreachable, counts.total), (4, 1, 5));
+      final counts = LeakCounts.from(sites, [...allFine.take(2), service(KnownService.google, ServiceState.blocked)]);
+      expect((counts.reachable, counts.unreachable, counts.total), (3, 1, 4));
     });
   });
 
@@ -186,20 +183,20 @@ void main() {
     test('checks every address and the trace, without following redirects', () async {
       handlers['/app'] = (r) async {
         r.response.statusCode = 302;
-        r.response.headers.set('location', 'https://claude.com/app-unavailable-in-region#_');
+        r.response.headers.set('location', 'https://example.com/app-unavailable-in-region#_');
         await r.response.close();
       };
       handlers['/api'] = (r) async {
         r.response.statusCode = 403;
         r.response.headers.contentType = ContentType.json;
-        r.response.write('{ "error": { "type": "forbidden", "message": "Request not allowed" } }');
+        r.response.write('{"error": {"code": "unsupported_country_region_territory", "type": "request_forbidden"}}');
         await r.response.close();
       };
       handlers['/cdn-cgi/trace'] = (r) async {
         r.response.write('fl=1\nh=localhost\nip=2.179.164.204\nloc=IR\n');
         await r.response.close();
       };
-      final service = KnownService(id: 'claude', name: 'Claude', url: url('/'), probes: [
+      final service = KnownService(id: 'chatgpt', name: 'ChatGPT', url: url('/'), probes: [
         ServiceProbe(url('/app'), ProbeRule.webApp, method: 'HEAD'),
         ServiceProbe(url('/api'), ProbeRule.keyedApi),
       ], traceUrl: url('/cdn-cgi/trace'));
@@ -208,7 +205,7 @@ void main() {
       expect(status.state, ServiceState.blocked);
       expect(status.seen!.countryCode, 'IR');
       expect([for (final p in status.probes) p.state], [ServiceState.blocked, ServiceState.blocked]);
-      expect(status.probes.last.failure!.detail, contains('Request not allowed'));
+      expect(status.probes.last.failure!.detail, contains('unsupported_country_region_territory'));
       expect(status.probes.every((p) => p.ms != null), isTrue);
       expect(seen, unorderedEquals(['HEAD /app', 'GET /api', 'GET /cdn-cgi/trace']));
     });
@@ -252,7 +249,7 @@ void main() {
       final monitor = ServiceMonitor(
         proxy: () => '127.0.0.1:8080',
         checker: checker,
-        services: const [KnownService.gemini, KnownService.claude],
+        services: const [KnownService.gemini, KnownService.chatgpt],
         onLeakChanged: () => flips++,
       );
       expect(monitor.value.map((s) => s.state), everyElement(ServiceState.checking));
