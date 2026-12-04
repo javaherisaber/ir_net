@@ -1,3 +1,6 @@
+# 2.3.1
+- [all] stop checking Claude in Site leaks: the well-known services are now Gemini, ChatGPT and Firebase & Google services
+
 # 2.3.0
 - [windows][macOS][linux][android] click a weak point on Network quality's history chart to see its score, ping, jitter and loss, and whether the Wi-Fi or LAN, the line abroad or the VPN was to blame at that moment
 - [windows][macOS][linux][android] name the hop to blame for the weakest periods in the quality report PDF, and add it to the exported history.csv with a new path.csv
