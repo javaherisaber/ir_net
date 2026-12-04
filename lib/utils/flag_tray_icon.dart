@@ -12,10 +12,12 @@ import 'package:path_provider/path_provider.dart';
 
 /// Turns the flag of a country into an icon file the system tray can display.
 ///
-/// The tray plugin only accepts a path on disk, so the vector flag shipped by
-/// `country_flags` is rasterised on demand and written to the app support
-/// directory. Windows needs a multi resolution `.ico`, the other desktops read
-/// a `.png` (same convention as the bundled `assets/*.ico|png` icons).
+/// The vector flag shipped by `country_flags` is rasterised on demand. On
+/// Windows and Linux the tray plugin only accepts a path on disk, so the icon
+/// is written to the app support directory: Windows needs a multi resolution
+/// `.ico`, Linux reads a `.png` (same convention as the bundled
+/// `assets/*.ico|png` icons). The macOS menu bar takes the PNG bytes
+/// themselves ([pngFor]).
 class FlagTrayIcon {
   FlagTrayIcon._();
 
@@ -23,36 +25,74 @@ class FlagTrayIcon {
   /// scaling and up to 48px on high DPI displays.
   static const _icoSizes = [16, 24, 32, 48];
   static const _pngSize = 44;
+
+  /// The macOS menu bar draws tray icons at 18 pt (system_tray's fixed size),
+  /// so 36 px maps one to one on Retina screens.
+  static const _macPngSize = 36;
   static const _cacheFolder = 'tray_flags';
 
   /// Rendered icons of this run, keyed by [_cacheKey].
   static final Map<String, String> _paths = {};
+  static final Map<String, Uint8List> _macImages = {};
   static Directory? _directory;
 
-  /// Whether the tray of this platform can show a generated icon.
-  ///
-  /// macOS is left out on purpose: `system_tray` reads macOS icons through the
-  /// asset bundle (it sends them base64 encoded), so it cannot display an icon
-  /// that was written to disk at runtime. Windows and Linux hand the path to
-  /// `LoadImage` / `app_indicator_set_icon_full`, which read any file.
-  static bool get isSupported =>
-      PlatformUtils.isDesktop && !Platform.isMacOS;
+  /// Whether the tray of this platform can show a generated icon: Windows and
+  /// Linux through a file ([pathFor]), macOS through its bytes ([pngFor]).
+  static bool get isSupported => PlatformUtils.isDesktop;
 
-  /// Path to the tray icon of [countryCode] (ISO 3166 alpha-2 or alpha-3), or
-  /// null when the country has no flag or the icon could not be rendered — the
-  /// caller is expected to fall back to the default IRNet icons then.
+  /// The `country_flags` asset name of [countryCode] (ISO 3166 alpha-2 or
+  /// alpha-3), or null when there is no such flag.
+  static String? _flagCodeOf(String? countryCode) {
+    if (countryCode == null || countryCode.trim().isEmpty) {
+      return null;
+    }
+    return FlagCode.fromCountryCode(countryCode.trim().toUpperCase());
+  }
+
+  /// macOS: the PNG of the menu bar icon of [countryCode], or null when the
+  /// country has no flag or the icon could not be rendered (also on the other
+  /// platforms, which use [pathFor]).
+  ///
+  /// `system_tray` reads macOS icons from the asset bundle, so it cannot load
+  /// a file written at runtime; the caller sends these bytes to the status
+  /// item instead.
+  static Future<Uint8List?> pngFor(String? countryCode,
+      {bool leaked = false}) async {
+    if (!isSupported || !Platform.isMacOS) {
+      return null;
+    }
+    final flagCode = _flagCodeOf(countryCode);
+    if (flagCode == null) {
+      return null;
+    }
+    final key = _cacheKey(flagCode, leaked);
+    final cached = _macImages[key];
+    if (cached != null) {
+      return cached;
+    }
+    try {
+      final bytes = await encodeIcon(flagCode, leaked: leaked);
+      _macImages[key] = bytes;
+      return bytes;
+    } on Exception catch (ex) {
+      debugPrint('Could not render the tray flag of $countryCode => $ex');
+      return null;
+    }
+  }
+
+  /// Windows and Linux: path to the tray icon of [countryCode] (ISO 3166
+  /// alpha-2 or alpha-3), or null when the country has no flag or the icon
+  /// could not be rendered — the caller is expected to fall back to the
+  /// default IRNet icons then. Null on macOS, which uses [pngFor].
   ///
   /// When [leaked] is true the flag is badged with a red dot so the leak
   /// warning is not lost while the flag occupies the tray.
   static Future<String?> pathFor(String? countryCode,
       {bool leaked = false}) async {
-    if (!isSupported) {
+    if (!isSupported || Platform.isMacOS) {
       return null;
     }
-    if (countryCode == null || countryCode.trim().isEmpty) {
-      return null;
-    }
-    final flagCode = FlagCode.fromCountryCode(countryCode.trim().toUpperCase());
+    final flagCode = _flagCodeOf(countryCode);
     if (flagCode == null) {
       return null;
     }
@@ -92,7 +132,7 @@ class FlagTrayIcon {
 
   /// Encodes the flag of [flagCode] (the lowercase asset name used by
   /// `country_flags`) as tray icon bytes: an `.ico` on Windows, a `.png`
-  /// elsewhere.
+  /// elsewhere (sized for the menu bar on macOS).
   @visibleForTesting
   static Future<Uint8List> encodeIcon(String flagCode,
       {bool leaked = false}) async {
@@ -109,7 +149,8 @@ class FlagTrayIcon {
         }
         return img.IcoEncoder().encodeImages(frames);
       }
-      return img.encodePng(await _rasterize(flag, _pngSize, leaked));
+      final size = Platform.isMacOS ? _macPngSize : _pngSize;
+      return img.encodePng(await _rasterize(flag, size, leaked));
     } finally {
       flag.unprepareImages();
     }

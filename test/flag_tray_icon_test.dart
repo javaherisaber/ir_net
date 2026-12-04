@@ -93,5 +93,23 @@ void main() {
     expect(await FlagTrayIcon.pathFor(''), isNull);
     expect(await FlagTrayIcon.pathFor('  '), isNull);
     expect(await FlagTrayIcon.pathFor('ZZ'), isNull);
+    expect(await FlagTrayIcon.pngFor(null), isNull);
+    expect(await FlagTrayIcon.pngFor('ZZ'), isNull);
+  });
+
+  test('macOS: the menu bar gets the PNG itself, at 2x its 18 pt', () async {
+    expect(FlagTrayIcon.isSupported, isTrue, reason: 'every desktop');
+    if (!Platform.isMacOS) {
+      expect(await FlagTrayIcon.pngFor('IR'), isNull, reason: 'Windows and Linux use pathFor');
+      return;
+    }
+    expect(await FlagTrayIcon.pathFor('IR'), isNull,
+        reason: 'system_tray reads macOS icons from the asset bundle, not from disk');
+    final png = await FlagTrayIcon.pngFor('IR');
+    final icon = decode(png!);
+    expect([icon.width, icon.height], [36, 36]);
+    expect(await FlagTrayIcon.pngFor('irn'), same(png), reason: 'alpha-3 codes, cached');
+    final leaked = await FlagTrayIcon.pngFor('IR', leaked: true);
+    expect(leaked, isNot(same(png)));
   });
 }

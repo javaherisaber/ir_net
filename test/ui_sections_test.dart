@@ -912,6 +912,35 @@ void main() {
     await tearDownBlocs(tester);
   });
 
+  testWidgets('Settings: desktop rows on every desktop; the leak check interval is picked', (tester) async {
+    await setUpBlocs(tester);
+    addTearDown(() => bloc.setLeakCheckInterval(AppSharedPreferences.defaultLeakCheckInterval));
+    await pumpShell(tester, const Size(1100, 1600));
+    await tester.tap(find.text('Settings').first);
+    await settle(tester);
+
+    // The test runs on a desktop: the tray flag and Launch on startup are
+    // offered there, without a "Windows only" note.
+    expect(find.text('Show country flag on tray icon'), findsOneWidget);
+    expect(find.text('Launch on startup'), findsOneWidget);
+    expect(find.text('Start IRNet automatically when you log in'), findsOneWidget);
+    expect(find.textContaining('ONLY'), findsNothing);
+    expect(find.text('WINDOWS & LINUX'), findsNothing);
+
+    final pills = find.byWidgetPredicate((w) => w is SegmentedPills<int> && w.values.length == 4);
+    expect(tester.widget<SegmentedPills<int>>(pills).selected, 20);
+    await _shot(tester, 'settings_desktop');
+    await tester.tap(find.descendant(of: pills, matching: find.text('10s')));
+    await settle(tester);
+    expect(tester.widget<SegmentedPills<int>>(pills).selected, 10);
+    expect(await tester.runAsync(() => AppSharedPreferences.leakCheckInterval), 10);
+
+    await tester.tap(find.text('Site leaks').first);
+    await settle(tester);
+    expect(find.text('Re-checked automatically every 10s'), findsOneWidget);
+    await tearDownBlocs(tester);
+  });
+
   testWidgets('desktop sidebar opens Contact, whose links open; a short window scrolls the sidebar', (tester) async {
     await setUpBlocs(tester);
     final opened = <Uri>[];

@@ -406,14 +406,49 @@ class AppBloc with AppSystemTray {
   }
 
   void _runIpCheckInfinitely() async {
+    _leakCheckInterval.add(await AppSharedPreferences.leakCheckInterval);
     while (true) {
       if (!_asleep) {
         await _checkProxySettings();
         _verifyLeakedSites();
         _checkIpLocation(force: false);
       }
-      await Future.delayed(const Duration(seconds: 20));
+      await untilNextLeakCheck();
     }
+  }
+
+  /// Seconds between the checks of the IP, the proxy and the monitored sites
+  /// (Settings › Leak check interval).
+  final _leakCheckInterval =
+      BehaviorSubject<int>.seeded(AppSharedPreferences.defaultLeakCheckInterval);
+  Stream<int> get leakCheckInterval => _leakCheckInterval.stream;
+
+  /// Completes the wait between checks early (with true) when the interval
+  /// changes.
+  Completer<bool>? _leakIntervalChanged;
+
+  /// Waits one interval. A new interval starts the wait over, so a shorter
+  /// one takes effect at once instead of after the old, longer wait.
+  @visibleForTesting
+  Future<void> untilNextLeakCheck() async {
+    while (true) {
+      final changed = _leakIntervalChanged = Completer<bool>();
+      final timer = Timer(Duration(seconds: _leakCheckInterval.value), () {
+        if (!changed.isCompleted) changed.complete(false);
+      });
+      final restart = await changed.future;
+      timer.cancel();
+      if (!restart) return;
+    }
+  }
+
+  Future<void> setLeakCheckInterval(int seconds) async {
+    if (!AppSharedPreferences.leakCheckIntervals.contains(seconds)) return;
+    await AppSharedPreferences.setLeakCheckInterval(seconds);
+    if (seconds == _leakCheckInterval.value) return;
+    _leakCheckInterval.add(seconds);
+    final changed = _leakIntervalChanged;
+    if (changed != null && !changed.isCompleted) changed.complete(true);
   }
 
   void _runKerioCheckInfinitely() async {

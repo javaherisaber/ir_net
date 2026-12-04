@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:ir_net/data/shared_preferences.dart';
 import 'package:ir_net/main.dart';
 import 'package:ir_net/quality_bloc.dart';
 
@@ -146,8 +147,13 @@ class LeakSection extends StatelessWidget {
             children: [
               const Icon(Icons.refresh, size: 12, color: AppColors.text3),
               const SizedBox(width: 7),
-              Text('Re-checked automatically every 20s',
-                  style: AppText.ui(11, FontWeight.w400, AppColors.text3)),
+              StreamBuilder<int>(
+                stream: bloc.leakCheckInterval,
+                builder: (context, snapshot) => Text(
+                    'Re-checked automatically every '
+                    '${snapshot.data ?? AppSharedPreferences.defaultLeakCheckInterval}s',
+                    style: AppText.ui(11, FontWeight.w400, AppColors.text3)),
+              ),
             ],
           ),
         ],

@@ -130,6 +130,20 @@ class AppSharedPreferences {
     (await _preference).setBool(_keyQualityMonitoring, value);
   }
 
+  /// Seconds between the checks of the IP, the proxy and the monitored sites
+  /// (Settings › Leak check interval): one of [leakCheckIntervals].
+  static Future<int> get leakCheckInterval async {
+    final seconds = (await _preference).getInt(_keyLeakCheckInterval);
+    return leakCheckIntervals.contains(seconds) ? seconds! : defaultLeakCheckInterval;
+  }
+
+  static Future<void> setLeakCheckInterval(int value) async {
+    (await _preference).setInt(_keyLeakCheckInterval, value);
+  }
+
+  static const leakCheckIntervals = [10, 20, 30, 60];
+  static const defaultLeakCheckInterval = 20;
+
   /// Seconds between quality probes.
   static Future<int> get qualityInterval async {
     return (await _preference).getInt(_keyQualityInterval) ?? 2;
@@ -270,6 +284,7 @@ class AppSharedPreferences {
   static const _keyCheckForUpdates = 'checkForUpdates';
   static const _keyDismissedUpdate = 'dismissedUpdate';
   static const _keyQualityInterval = 'qualityInterval';
+  static const _keyLeakCheckInterval = 'leakCheckInterval';
   static const _keyUsageTracking = 'usageTracking';
   static const _keyUsageLookups = 'usageLookups';
   static const _keyUsageIncludeVpnTransport = 'usageIncludeVpnTransport';

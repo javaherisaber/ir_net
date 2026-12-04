@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import ServiceManagement
 
 @main
 class AppDelegate: FlutterAppDelegate {
@@ -16,6 +17,9 @@ class AppDelegate: FlutterAppDelegate {
               self?.showMainWindowFromMenuBar()
               result(nil)
           }
+      // Settings › Launch on startup (lib/utils/launch_at_login.dart).
+      FlutterMethodChannel(name: "ir_net/login_item", binaryMessenger: controller.engine.binaryMessenger)
+          .setMethodCallHandler { call, result in LoginItem.handle(call, result) }
 
       NSWorkspace.shared.notificationCenter.addObserver(
           self,
@@ -88,5 +92,57 @@ class AppDelegate: FlutterAppDelegate {
 
   override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
     return true
+  }
+}
+
+/// IRNet as a login item: SMAppService.mainApp (macOS 13+), which System
+/// Settings › General › Login Items lists as "Open at Login". The user can
+/// turn it off there; IRNet then reads "requiresApproval" and can't turn it
+/// back on by itself.
+enum LoginItem {
+  static func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    guard #available(macOS 13.0, *) else {
+      return result(call.method == "openSettings" ? nil : "unsupported")
+    }
+    switch call.method {
+    case "status":
+      result(describe(SMAppService.mainApp.status))
+    case "setEnabled":
+      let enable = call.arguments as? Bool ?? false
+      // register() asks a system daemon; Dart shares the main thread.
+      DispatchQueue.global(qos: .userInitiated).async {
+        let service = SMAppService.mainApp
+        do {
+          if enable {
+            if service.status != .enabled { try service.register() }
+          } else if service.status == .enabled || service.status == .requiresApproval {
+            try service.unregister()
+          }
+        } catch {
+          NSLog("IRNet login item: \(error)")
+        }
+        let status = service.status
+        DispatchQueue.main.async {
+          // Turned off in System Settings: only the user can allow it again.
+          if enable && status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+          result(describe(status))
+        }
+      }
+    case "openSettings":
+      SMAppService.openSystemSettingsLoginItems()
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  @available(macOS 13.0, *)
+  private static func describe(_ status: SMAppService.Status) -> String {
+    switch status {
+    case .enabled: return "enabled"
+    case .requiresApproval: return "requiresApproval"
+    case .notFound: return "notFound"
+    default: return "notRegistered"
+    }
   }
 }

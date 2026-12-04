@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -38,6 +39,22 @@ mixin AppSystemTray {
     _systemTray?.setImage(iconPath);
   }
 
+  /// macOS: shows [png] in the menu bar. `system_tray`'s setImage only loads
+  /// bundled assets, so this calls its channel the way setImage does, with
+  /// the base64 PNG its SetSystemTrayInfo turns into the status item's image.
+  Future<void> _setMacTrayImage(String tooltip, Uint8List png) async {
+    try {
+      await const MethodChannel('flutter/system_tray/tray').invokeMethod('SetSystemTrayInfo', {
+        'title': null,
+        'iconpath': base64Encode(png),
+        'tooltip': tooltip,
+        'is_template': false,
+      });
+    } on Exception catch (ex) {
+      debugPrint('Could not set the menu bar flag => $ex');
+    }
+  }
+
   String _getIcon(String iconPath) {
     if (Platform.isLinux) {
       return '$iconPath.png';
@@ -51,10 +68,18 @@ mixin AppSystemTray {
     if (_systemTray == null) return;
     final showLeak = foundLeak && (await AppSharedPreferences.showLeakInSysTray);
     if (await AppSharedPreferences.showCountryFlagInSysTray) {
-      final flagIcon = await FlagTrayIcon.pathFor(countryCode, leaked: showLeak);
-      if (flagIcon != null) {
-        updateSysTrayIcon(tooltip, flagIcon);
-        return;
+      if (Platform.isMacOS) {
+        final png = await FlagTrayIcon.pngFor(countryCode, leaked: showLeak);
+        if (png != null) {
+          await _setMacTrayImage(tooltip, png);
+          return;
+        }
+      } else {
+        final flagIcon = await FlagTrayIcon.pathFor(countryCode, leaked: showLeak);
+        if (flagIcon != null) {
+          updateSysTrayIcon(tooltip, flagIcon);
+          return;
+        }
       }
       // Unknown country: keep the default icons below.
     }

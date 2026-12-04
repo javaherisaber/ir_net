@@ -1,12 +1,10 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:ir_net/data/shared_preferences.dart';
 import 'package:ir_net/main.dart';
 import 'package:ir_net/utils/flag_tray_icon.dart';
+import 'package:ir_net/utils/launch_at_login.dart';
 import 'package:ir_net/utils/platform.dart';
 import 'package:ir_net/utils/usage_collectors.dart';
-import 'package:launch_at_startup/launch_at_startup.dart';
 
 import 'components.dart';
 import 'quality_widgets.dart';
@@ -38,17 +36,15 @@ class _SettingsViewState extends State<SettingsView> {
             value: AppSharedPreferences.showLeakInSysTray,
             onChanged: _trayIconSetting(AppSharedPreferences.setShowLeakInSysTray),
           ),
-          _futureToggle(
-            title: 'Show country flag on tray icon',
-            subtitle: 'Use the flag of the detected IP country as the tray icon',
-            value: AppSharedPreferences.showCountryFlagInSysTray,
-            onChanged:
-                _trayIconSetting(AppSharedPreferences.setShowCountryFlagInSysTray),
-            // The macOS tray only reads icons that ship with the app.
-            enabled: FlagTrayIcon.isSupported,
-            badge: 'Windows & Linux',
-          ),
-          _launchAtStartup(),
+          if (FlagTrayIcon.isSupported)
+            _futureToggle(
+              title: 'Show country flag on tray icon',
+              subtitle: 'Use the flag of the detected IP country as the tray icon',
+              value: AppSharedPreferences.showCountryFlagInSysTray,
+              onChanged:
+                  _trayIconSetting(AppSharedPreferences.setShowCountryFlagInSysTray),
+            ),
+          if (PlatformUtils.isDesktop) _launchAtStartup(),
           _futureToggle(
             title: 'Check for updates',
             subtitle: 'Look for a newer IRNet on GitHub and show a banner when there is one',
@@ -65,20 +61,7 @@ class _SettingsViewState extends State<SettingsView> {
             ),
         ]),
         const SizedBox(height: 18),
-        _group('Monitoring', [
-          _SettingRow(
-            title: 'Leak check interval',
-            subtitle: 'How often monitored sites are re-tested',
-            trailing: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(9),
-                border: Border.all(color: AppColors.line2),
-              ),
-              child: Text('Every 20s', style: AppText.mono(13, FontWeight.w500, AppColors.text)),
-            ),
-          ),
-        ]),
+        _group('Monitoring', [_leakCheckInterval()]),
         const SizedBox(height: 18),
         _group('Network quality', [
           _futureToggle(
@@ -122,6 +105,24 @@ class _SettingsViewState extends State<SettingsView> {
           ),
         ]),
       ],
+    );
+  }
+
+  Widget _leakCheckInterval() {
+    return StreamBuilder<int>(
+      stream: bloc.leakCheckInterval,
+      builder: (context, snapshot) {
+        return _SettingRow(
+          title: 'Leak check interval',
+          subtitle: 'How often your IP and the monitored sites are re-checked',
+          trailing: SegmentedPills<int>(
+            values: AppSharedPreferences.leakCheckIntervals,
+            selected: snapshot.data ?? AppSharedPreferences.defaultLeakCheckInterval,
+            label: (v) => '${v}s',
+            onSelected: bloc.setLeakCheckInterval,
+          ),
+        );
+      },
     );
   }
 
@@ -215,8 +216,6 @@ class _SettingsViewState extends State<SettingsView> {
     required String subtitle,
     required Future<bool> value,
     required Future<void> Function(bool) onChanged,
-    bool enabled = true,
-    String? badge,
   }) {
     return FutureBuilder<bool>(
       future: value,
@@ -225,15 +224,12 @@ class _SettingsViewState extends State<SettingsView> {
         return _SettingRow(
           title: title,
           subtitle: subtitle,
-          badge: badge,
           trailing: AppSwitch(
             value: v,
-            onChanged: enabled
-                ? (next) async {
-                    await onChanged(next);
-                    if (mounted) setState(() {});
-                  }
-                : null,
+            onChanged: (next) async {
+              await onChanged(next);
+              if (mounted) setState(() {});
+            },
           ),
         );
       },
@@ -241,27 +237,27 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   Widget _launchAtStartup() {
-    final isWindows = Platform.isWindows;
-    return FutureBuilder<bool>(
-      future: isWindows ? LaunchAtStartup.instance.isEnabled() : Future.value(false),
+    return FutureBuilder<LaunchAtLoginState>(
+      future: LaunchAtLogin.state(),
       builder: (context, snapshot) {
-        final v = snapshot.data ?? false;
+        final state = snapshot.data;
         return _SettingRow(
           title: 'Launch on startup',
-          subtitle: 'Start IRNet automatically when Windows boots',
-          badge: 'Windows only',
+          subtitle: switch (state) {
+            LaunchAtLoginState.needsApproval =>
+              'Turned off in System Settings › General › Login Items: turn IRNet on there',
+            LaunchAtLoginState.unsupported => 'Needs macOS 13 or later',
+            _ => 'Start IRNet automatically when you log in',
+          },
           trailing: AppSwitch(
-            value: v,
-            onChanged: isWindows
-                ? (next) async {
-                    if (next) {
-                      await LaunchAtStartup.instance.enable();
-                    } else {
-                      await LaunchAtStartup.instance.disable();
-                    }
+            value: state == LaunchAtLoginState.on,
+            onChanged: state == null || state == LaunchAtLoginState.unsupported
+                ? null
+                : (next) async {
+                    // Opens Login Items when only the user can allow it.
+                    await LaunchAtLogin.setEnabled(next);
                     if (mounted) setState(() {});
-                  }
-                : null,
+                  },
           ),
         );
       },
@@ -274,13 +270,11 @@ class _SettingRow extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.trailing,
-    this.badge,
   });
 
   final String title;
   final String subtitle;
   final Widget trailing;
-  final String? badge;
 
   @override
   Widget build(BuildContext context) {
@@ -292,24 +286,7 @@ class _SettingRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Text(title, style: AppText.ui(14, FontWeight.w500, AppColors.text)),
-                    if (badge != null) ...[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: const Color(0x1FFBBF24),
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Text(badge!.toUpperCase(),
-                            style: AppText.ui(9, FontWeight.w600, AppColors.warn,
-                                letterSpacing: 0.5)),
-                      ),
-                    ],
-                  ],
-                ),
+                Text(title, style: AppText.ui(14, FontWeight.w500, AppColors.text)),
                 const SizedBox(height: 3),
                 Text(subtitle, style: AppText.ui(12, FontWeight.w400, AppColors.text3)),
               ],
