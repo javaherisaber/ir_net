@@ -15,7 +15,7 @@ Utility for power users that want to see VPN connection details
 - Update status when there is a network change
 - Connect through proxy vpn types (eg. ShadowSocks, VMess, ...)
 - Auto Connect to Kerio Network
-- Show usage and statistics of Kerio network
+- Kerio Account shows usage and balance. On Windows, macOS, Linux, Android and iOS, **Prefer local network** tries Wi-Fi or Ethernet for Kerio requests and retries on the usual route if the LAN attempt fails. The web app uses the browser’s route.
 - Network quality monitor: live ping, jitter, packet loss, real delay (HTTPS) and uptime with a 0–100 score, kept per exit IP so you can compare VPN servers and locations over time
 - Online call quality: voice and video call MOS estimated from the probes, plus an on-demand call test (400 voice packets and a bandwidth check)
 - Export network quality to share with a network admin: a PDF report (key findings, charts, server comparison), the raw data as CSV files in a ZIP, or a text summary. Desktops save to Downloads; Android and iOS open the share sheet

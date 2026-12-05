@@ -9,6 +9,7 @@ import android.net.NetworkRequest
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.Executors
 
@@ -125,7 +126,16 @@ object KerioAutoLogin {
         executor.execute {
             // Read each time: the account may have been saved since Wi-Fi connected.
             val account = account(ctx) ?: return@execute
-            val outcome = login.run(account) { socketOn(network) }
+            val preferLan = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean("flutter.kerioPreferLan", true)
+            val outcome = if (preferLan) {
+                login.preferLan(account, endpoint = {
+                    InetSocketAddress(network.getByName(account.host.removeSurrounding("[", "]")), account.port)
+                }) { network.socketFactory.createSocket() }
+            } else {
+                // Preserve the original background Wi-Fi login behavior.
+                login.run(account) { socketOn(network) }
+            }
             main.post { finish(network, attempt, outcome) }
         }
     }
@@ -135,7 +145,7 @@ object KerioAutoLogin {
         if (network != wifi) return
         when (outcome) {
             KerioLoginOutcome.LoggedIn -> {
-                Log.i(TAG, "Logged in to Kerio on Wi-Fi")
+                Log.i(TAG, "Logged in to Kerio")
                 revalidate(ctx, network)
             }
             KerioLoginOutcome.Rejected -> Log.i(TAG, "Kerio turned the login down")

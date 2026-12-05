@@ -5,19 +5,33 @@ import 'package:http/http.dart' as http;
 import 'package:ir_net/data/kerio.dart';
 
 import '../data/shared_preferences.dart';
+import 'kerio_lan.dart';
 
 typedef _KerioAccount = ({String ip, String username, String password});
 
+typedef _KerioRequest<T> = Future<T> Function(http.Client, _KerioAccount);
+
+class _LoginRejected implements Exception {
+  @override
+  String toString() => 'Kerio rejected the login';
+}
+
 class KerioUtils {
   /// Logs in to the Kerio web interface with the saved credentials.
-  static Future<void> login({http.Client Function() client = http.Client.new}) async {
-    await _withAccount('login', client, _login);
+  static Future<void> login({
+    http.Client Function() client = http.Client.new,
+    http.Client? Function(Uri) localClient = createKerioLanClient,
+  }) async {
+    await _withAccount('login', client, localClient, _login, localRequest: _loginSession);
   }
 
   /// The account's monthly balance, or null when Kerio isn't set up or the
   /// check fails.
-  static Future<KerioBalance?> getAccountBalance({http.Client Function() client = http.Client.new}) {
-    return _withAccount('balance check', client, _fetchBalance);
+  static Future<KerioBalance?> getAccountBalance({
+    http.Client Function() client = http.Client.new,
+    http.Client? Function(Uri) localClient = createKerioLanClient,
+  }) {
+    return _withAccount('balance check', client, localClient, _fetchBalance);
   }
 
   /// Runs [request] with the saved Kerio address and credentials. While any of
@@ -26,23 +40,41 @@ class KerioUtils {
   static Future<T?> _withAccount<T>(
     String name,
     http.Client Function() client,
-    Future<T> Function(http.Client client, _KerioAccount account) request,
-  ) async {
+    http.Client? Function(Uri) localClient,
+    _KerioRequest<T> request, {
+    _KerioRequest<T>? localRequest,
+  }) async {
     final ip = (await AppSharedPreferences.kerioIP)?.trim() ?? '';
     final username = await AppSharedPreferences.kerioUsername ?? '';
     final password = await AppSharedPreferences.kerioPassword ?? '';
     if (ip.isEmpty || username.isEmpty || password.isEmpty) {
       return null;
     }
-    final c = client();
+    final account = (ip: ip, username: username, password: password);
+    Future<T> run(http.Client c, _KerioRequest<T> operation) async {
+      try {
+        return await operation(c, account);
+      } finally {
+        c.close();
+      }
+    }
+
     try {
-      return await request(c, (ip: ip, username: username, password: password));
+      if (!kIsWeb && await AppSharedPreferences.kerioPreferLan) {
+        try {
+          final local = localClient(Uri.parse('http://$ip'));
+          if (local != null) return await run(local, localRequest ?? request);
+        } on _LoginRejected {
+          rethrow;
+        } on Exception {
+          // An unreachable LAN, a captive portal or a lost session can also
+          // fail after login. The old route gets its own login and cookies.
+        }
+      }
+      return await run(client(), request);
     } catch (e) {
-      // Unreachable server, rejected login or an unexpected response.
       debugPrint('Kerio $name failed: $e');
       return null;
-    } finally {
-      c.close();
     }
   }
 
@@ -56,24 +88,33 @@ class KerioUtils {
     );
   }
 
+  static Future<http.Response> _loginSession(http.Client client, _KerioAccount account) async {
+    final response = await _login(client, account);
+    final location = Uri.tryParse(response.headers['location'] ?? '');
+    if (response.statusCode == 401 ||
+        response.statusCode == 403 ||
+        (response.statusCode >= 300 && response.statusCode < 400 && location?.queryParameters['reason'] == 'failure')) {
+      throw _LoginRejected();
+    }
+    if (response.statusCode >= 400 || !(response.headers['set-cookie'] ?? '').contains('TOKEN_CONTROL_WEBIFACE=')) {
+      throw const FormatException('Kerio did not return a login session');
+    }
+    return response;
+  }
+
   static Future<KerioBalance> _fetchBalance(http.Client client, _KerioAccount account) async {
     final ip = account.ip;
 
     // Step 1: Login and extract cookie
-    final loginResponse = await _login(client, account);
+    final loginResponse = await _loginSession(client, account);
 
-    final cookieHeader = loginResponse.headers['set-cookie'];
-    if (cookieHeader == null || !cookieHeader.contains('TOKEN_CONTROL_WEBIFACE=')) {
-      throw Exception('Login failed or TOKEN_CONTROL_WEBIFACE not found.');
-    }
+    final cookieHeader = loginResponse.headers['set-cookie']!;
 
     final cookies = cookieHeader.split(',');
-    final tokenCookie = cookies
-        .map((c) => c.trim())
-        .firstWhere(
+    final tokenCookie = cookies.map((c) => c.trim()).firstWhere(
           (c) => c.startsWith('TOKEN_CONTROL_WEBIFACE='),
-      orElse: () => throw Exception('TOKEN_CONTROL_WEBIFACE not found in cookies'),
-    );
+          orElse: () => throw Exception('TOKEN_CONTROL_WEBIFACE not found in cookies'),
+        );
 
     final token = tokenCookie.split('=')[1].split(';')[0];
 
@@ -98,7 +139,7 @@ class KerioUtils {
       'Origin': 'http://$ip',
       'Referer': 'http://$ip/',
       'User-Agent':
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
       'X-Requested-With': 'XMLHttpRequest',
       'X-Token': token,
       'Cookie': cookieHeaderValue
@@ -129,14 +170,13 @@ class KerioUtils {
     }
 
     final data = jsonDecode(balanceResponse.body);
-    final quota = data['result'][0]['result']['quota']['month'];
-
-    final total = int.parse(quota['value']);
-    final down = int.parse(quota['down']);
-    final up = int.parse(quota['up']);
-    final remaining = total - (down + up);
-
-    return KerioBalance(total, remaining);
+    if (data case {'result': [{'result': {'quota': {'month': final Map quota}}}, ...]}) {
+      final total = int.parse('${quota['value']}');
+      final down = int.parse('${quota['down']}');
+      final up = int.parse('${quota['up']}');
+      return KerioBalance(total, total - down - up);
+    }
+    throw const FormatException('Kerio did not return a monthly quota');
   }
 
   static String formatBytes(int bytes) {

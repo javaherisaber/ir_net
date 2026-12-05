@@ -51,6 +51,12 @@ android {
         versionName = flutter.versionName
     }
 
+    externalNativeBuild {
+        cmake {
+            path = file("../../native/kerio/CMakeLists.txt")
+        }
+    }
+
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {

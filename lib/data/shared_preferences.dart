@@ -26,6 +26,13 @@ class AppSharedPreferences {
     (await _preference).setString(_keyKerioPassword, value);
   }
 
+  static Future<bool> get kerioPreferLan async =>
+      (await _preference).getBool(_keyKerioPreferLan) ?? true;
+
+  static Future<void> setKerioPreferLan(bool value) async {
+    await (await _preference).setBool(_keyKerioPreferLan, value);
+  }
+
   static Future<bool> get kerioAutoLogin async {
     return (await _preference).getBool(_keyKerioAutoLogin) ?? true;
   }
@@ -276,6 +283,7 @@ class AppSharedPreferences {
   static const _keyKerioIP = 'kerioIP';
   static const _keyKerioUsername = 'kerioUsername';
   static const _keyKerioPassword = 'kerioPassword';
+  static const _keyKerioPreferLan = 'kerioPreferLan';
   static const _keyKerioAutoLogin = 'kerioAutoLogin';
   static const _keyKerioLowBalanceToastCount = 'kerioLowBalanceToastCount';
   static const _keyKerioLowBalanceToastDate = 'kerioLowBalanceToastDate';

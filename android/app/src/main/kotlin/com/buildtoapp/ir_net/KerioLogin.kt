@@ -47,11 +47,25 @@ sealed class KerioLoginOutcome {
  */
 class KerioLogin(private val timeoutMs: Int = 5_000) {
 
+    /** A blocked Wi-Fi route gets one ordinary login attempt. */
+    fun preferLan(
+        account: KerioAccount,
+        endpoint: () -> InetSocketAddress,
+        newSocket: () -> Socket,
+    ): KerioLoginOutcome {
+        val local = run(account, endpoint, newSocket)
+        return if (local is KerioLoginOutcome.Unreachable) run(account) else local
+    }
+
     /** [newSocket] gives an unconnected socket on the network to log in from. */
-    fun run(account: KerioAccount, newSocket: () -> Socket = { Socket() }): KerioLoginOutcome = try {
+    fun run(
+        account: KerioAccount,
+        endpoint: () -> InetSocketAddress = { InetSocketAddress(account.host.removeSurrounding("[", "]"), account.port) },
+        newSocket: () -> Socket = { Socket() },
+    ): KerioLoginOutcome = try {
         newSocket().use { socket ->
             socket.soTimeout = timeoutMs
-            socket.connect(InetSocketAddress(account.host.removeSurrounding("[", "]"), account.port), timeoutMs)
+            socket.connect(endpoint(), timeoutMs)
             val body = "kerio_username=${encode(account.username)}&kerio_password=${encode(account.password)}"
                 .toByteArray(Charsets.UTF_8)
             val head = "POST /internal/dologin.php HTTP/1.1\r\n" +
@@ -69,14 +83,22 @@ class KerioLogin(private val timeoutMs: Int = 5_000) {
             val status = reader.readLine().orEmpty()
             if (!status.startsWith("HTTP/")) return KerioLoginOutcome.Unreachable("not an HTTP answer")
             // Kerio answers a good login with its session cookies (and a redirect).
+            val code = status.split(' ').getOrNull(1)?.toIntOrNull() ?: return KerioLoginOutcome.Unreachable("invalid HTTP status")
+            var rejected = code == 401 || code == 403
             var session = false
             var lines = 0
             while (lines++ < MAX_HEADERS) {
                 val line = reader.readLine()
                 if (line.isNullOrEmpty()) break
+                if (code in 300..399 && line.startsWith("location:", ignoreCase = true) &&
+                    line.contains("reason=failure")) rejected = true
                 if (line.startsWith("set-cookie:", ignoreCase = true) && line.contains(SESSION_COOKIE)) session = true
             }
-            if (session) KerioLoginOutcome.LoggedIn else KerioLoginOutcome.Rejected
+            when {
+                rejected -> KerioLoginOutcome.Rejected
+                session && code in 200..399 -> KerioLoginOutcome.LoggedIn
+                else -> KerioLoginOutcome.Unreachable("no Kerio session")
+            }
         }
     } catch (e: Exception) {
         KerioLoginOutcome.Unreachable(e.toString())

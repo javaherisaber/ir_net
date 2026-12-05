@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>IRNet uses your local network to sign in to Kerio and read your account balance.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>IRNet never reads your location. Connection shield only checks whether Location Services are on, so it can suggest turning them off.</string>
 	<key>CFBundleDevelopmentRegion</key>

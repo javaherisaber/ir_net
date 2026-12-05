@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:ir_net/data/kerio.dart';
 import 'package:ir_net/data/shared_preferences.dart';
@@ -306,6 +307,34 @@ class _KerioAccountCardState extends State<KerioAccountCard> {
               _autoToggle(),
             ],
           ),
+          if (!kIsWeb) ...[
+            const SizedBox(height: 14),
+            FutureBuilder<bool>(
+              future: AppSharedPreferences.kerioPreferLan,
+              builder: (context, snapshot) => Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Prefer local network', style: AppText.ui(13, FontWeight.w500, AppColors.text)),
+                        Text('Try Wi-Fi or Ethernet first. If unavailable, use the usual route.',
+                            style: AppText.ui(12, FontWeight.w400, AppColors.text3)),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  AppSwitch(
+                    value: snapshot.data ?? true,
+                    onChanged: (v) async {
+                      await AppSharedPreferences.setKerioPreferLan(v);
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

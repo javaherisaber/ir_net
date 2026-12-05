@@ -90,6 +90,7 @@ class MainActivity : FlutterActivity() {
                     )
                     result.success(null)
                 }
+                "kerioLanNetwork" -> KerioLanNetwork.resolve(applicationContext, call.argument<String>("host")!!, result)
                 "appUsesVpn" -> {
                     val cm = getSystemService(android.net.ConnectivityManager::class.java)
                     val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }

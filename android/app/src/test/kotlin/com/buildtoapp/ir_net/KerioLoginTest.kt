@@ -102,6 +102,25 @@ class KerioLoginTest {
     }
 
     @Test
+    fun `blocked LAN socket retries through the ordinary route`() {
+        val outcome = KerioLogin().preferLan(account(),
+            endpoint = { error("Socket creation should fail first") },
+            newSocket = { throw java.io.IOException("VPN denied LAN binding") })
+        assertEquals(KerioLoginOutcome.LoggedIn, outcome)
+        assertEquals(1, kerio.seen.size)
+    }
+
+    @Test
+    fun `LAN rejection never resends credentials through the fallback`() {
+        answer = turnedDown
+        val outcome = KerioLogin().preferLan(account(),
+            endpoint = { java.net.InetSocketAddress("127.0.0.1", kerio.port) },
+            newSocket = { Socket() })
+        assertEquals(KerioLoginOutcome.Rejected, outcome)
+        assertEquals(1, kerio.seen.size)
+    }
+
+    @Test
     fun `reports a login Kerio turns down`() {
         answer = turnedDown
         assertEquals(KerioLoginOutcome.Rejected, KerioLogin(timeoutMs = 3_000).run(account()))
