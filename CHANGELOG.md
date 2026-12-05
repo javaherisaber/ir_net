@@ -1,3 +1,8 @@
+# 2.4.0
+- [all] Connection shield no longer reads your device's location: it only checks whether location services are on, and the "Use device location" option is gone
+- [all] add a "How to fix" panel to Connection shield findings marked Review or Exposed, with why it matters, steps for your platform and connection mode, and buttons for the fixes the device can do
+- [windows][macOS][linux][android][iOS] sign in to Kerio and read the balance over Wi-Fi or Ethernet first, falling back to the usual route when the local network isn't available, with a "Prefer local network" switch
+
 # 2.3.1
 - [all] stop checking Claude in Site leaks: the well-known services are now Gemini, ChatGPT and Firebase & Google services
 
