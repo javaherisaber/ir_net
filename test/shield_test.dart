@@ -1,13 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:ir_net/shield/shield_countries.dart';
 import 'package:ir_net/shield/shield_device.dart';
 import 'package:ir_net/shield/shield_monitor.dart';
 import 'package:ir_net/shield/shield_probe.dart';
@@ -20,17 +18,9 @@ const vpnA = (profileId: 'vpn-a', activeId: null, since: null);
 const vpnB = (profileId: 'vpn-b', activeId: null, since: null);
 const tunnel = (vpn: vpnA, mode: VpnMode.tunnel, proxy: '127.0.0.1:8080', udpProxy: null, android: false);
 const bare = (vpn: null, mode: null, proxy: null, udpProxy: null, android: false);
-const v4 = (ip: '8.8.8.8', country: 'NL', zone: 'Europe/Amsterdam', lat: 52.3, lon: 4.9, radiusKm: 20.0);
-const v6 = (
-  ip: '2001:4860:4860::8888',
-  country: 'NL',
-  zone: 'Europe/Amsterdam',
-  lat: 52.3,
-  lon: 4.9,
-  radiusKm: 20.0
-);
+const v4 = (ip: '8.8.8.8', country: 'NL', zone: 'Europe/Amsterdam');
+const v6 = (ip: '2001:4860:4860::8888', country: 'NL', zone: 'Europe/Amsterdam');
 const home = '9.9.9.9';
-const fix = (lat: 52.3, lon: 4.9, accuracyKm: 1.0, country: 'NL');
 const clean = ShieldSample(
     ipv4: v4,
     ipv6: v6,
@@ -44,7 +34,8 @@ final time = DateTime.utc(2026, 12, 2, 12);
 
 ShieldReport assess(ShieldSample s,
         {ShieldRoute route = tunnel,
-        DeviceFix? device = fix,
+        bool? locationOn = false,
+        ShieldOs os = ShieldOs.macos,
         String? zone = 'Europe/Amsterdam',
         Set<String> prior = const {home},
         Set<String> priorDns = const {}}) =>
@@ -54,21 +45,22 @@ ShieldReport assess(ShieldSample s,
         history: CountryHistory(),
         now: time,
         deviceZone: zone,
-        fix: device,
+        locationOn: locationOn,
+        os: os,
         priorAddresses: prior,
         priorDns: priorDns);
 
 class FakeDevice extends ShieldDevice {
   int reads = 0;
-  bool allowed = true;
+  bool? locationOn = false;
   @override
-  Future<bool> requestPermission() async => allowed;
+  ShieldOs get os => ShieldOs.macos;
   @override
   Future<String?> timeZone() async => 'Europe/Amsterdam';
   @override
-  Future<DeviceFix?> location() async {
+  Future<bool?> locationServicesOn() async {
     reads++;
-    return fix;
+    return locationOn;
   }
 }
 
@@ -139,21 +131,19 @@ void main() {
     expect(h.changes, isEmpty);
   });
 
-  test('offline country comparison handles coasts, large error circles and enclaves', () {
-    final data = ByteData.sublistView(File('assets/shield_countries.bin').readAsBytesSync());
-    expect(countryAt(data, 52.09, 5.12, 2), 'NL');
-    expect(countryAt(data, 35.69, 51.39, 3), 'IR');
-    expect(countryAt(data, -29.49, 28.5, 1), 'LS');
-    expect(countryAt(data, 50.85, 4.35, 1), 'BE');
-    expect(countryAt(data, 52.09, 5.12, 300), isNull);
-    expect(countryAt(data, 0, -30, 2), isNull);
-  });
-
-  test('rating requires evidence and respects device country, zone aliases and uncertainty', () {
+  test('rating requires evidence and respects location services, zone aliases and uncertainty', () {
     expect(assess(clean).level, 'High protection');
-    expect(assess(clean, device: null).level, 'Partial coverage');
+    expect(assess(clean, locationOn: null).level, 'Partial coverage');
     expect(assess(clean, zone: 'Asia/Tehran').level, 'Needs attention');
-    expect(assess(clean, device: (lat: 0, lon: 0, accuracyKm: 1, country: 'BE')).level, 'Needs attention');
+    final on = assess(clean, locationOn: true);
+    expect(on.level, 'Needs attention');
+    final location = on.checks.singleWhere((c) => c.name == 'Location services');
+    expect(location.finding, ShieldFinding.review);
+    expect(location.help!.fixes, [ShieldFix.locationSettings]);
+    expect(location.help!.steps.first, contains('Privacy & Security → Location Services'));
+    // Browsers can't tell, so the web build leaves the check out.
+    expect(assess(clean, locationOn: null, os: ShieldOs.web).checks.map((c) => c.name),
+        isNot(contains('Location services')));
     final us = ShieldProbe.parseExit({'ip': '8.8.8.8', 'time_zone': 'America/New_York'}, 4);
     final alias = assess(ShieldSample(ipv4: us), zone: 'US/Eastern');
     expect(alias.checks.firstWhere((c) => c.name == 'Time zone').finding, ShieldFinding.match);
@@ -183,6 +173,30 @@ void main() {
     const old6 = '2001:4860::42';
     expect(assess(const ShieldSample(ipv4: v4, system6: old6), prior: {old6}).leaks, 1);
     expect(assess(const ShieldSample(system6: old6), prior: {old6}).leaks, 0);
+  });
+
+  test('every finding to act on carries help, with fixes that fit the route and platform', () {
+    const s = ShieldSample(ipv4: v4, system4: home, udp: home, systemDns: {'1.1.1.1'}, exitDns: {'8.8.4.4'});
+    const proxy = (vpn: vpnA, mode: VpnMode.proxy, proxy: '127.0.0.1:8080', udpProxy: null, android: false);
+    for (final route in [tunnel, proxy]) {
+      final r = assess(s, route: route, priorDns: {'1.1.1.1'}, zone: 'Asia/Tehran', locationOn: true);
+      for (final c in [...r.checks, ...r.protocols]) {
+        final actionable = c.finding == ShieldFinding.review || c.finding == ShieldFinding.exposed;
+        expect(c.help != null, actionable, reason: '${route.mode} ${c.name}');
+      }
+      final udp = r.protocols.singleWhere((c) => c.name == 'UDP (STUN)').help!;
+      expect(udp.fixes.contains(ShieldFix.tunnelMode), route.mode == VpnMode.proxy);
+      expect(udp.fixes, contains(ShieldFix.browserLeakTest));
+      expect(udp.steps.any((step) => step.contains('kill switch')), isTrue);
+    }
+    final zone = assess(clean, zone: 'Asia/Tehran').checks.singleWhere((c) => c.name == 'Time zone').help!;
+    expect(zone.why, contains('Asia/Tehran'));
+    expect(zone.fixes, [ShieldFix.dateTimeSettings]);
+    const phone = (vpn: vpnA, mode: VpnMode.tunnel, proxy: '127.0.0.1:8080', udpProxy: null, android: true);
+    const onPhone = ShieldSample(ipv4: v4, system4: home, systemPath: true);
+    final android = assess(onPhone, route: phone, os: ShieldOs.android).protocols.first.help!;
+    expect(android.fixes, [ShieldFix.androidVpnSettings]);
+    expect(android.steps.any((step) => step.contains('Always-on VPN')), isTrue);
   });
 
   test('validates STUN transaction, cookie, message length, address and padded attributes', () {
@@ -280,7 +294,8 @@ void main() {
     expect(assess(sample, route: path).protocols.first.finding, ShieldFinding.unknown);
   });
 
-  testWidgets('background Android checks reuse the running process and never start location', (tester) async {
+  testWidgets('background Android checks reuse the running process and drop the old location opt-in',
+      (tester) async {
     SharedPreferences.setMockInitialValues({'shield.enabled': true, 'shield.location': true});
     final device = FakeDevice();
     final rounds = <PendingProbe>[];
@@ -297,7 +312,7 @@ void main() {
     monitor.setBackground(true);
     await monitor.initialize();
     await tester.pump(Duration.zero);
-    expect(device.reads, 0);
+    expect((await SharedPreferences.getInstance()).containsKey('shield.location'), isFalse);
     rounds.single.answer.complete(clean);
     await tester.pump(Duration.zero);
     expect(monitor.report, isNotNull);
@@ -452,7 +467,7 @@ void main() {
     monitor.dispose();
   });
 
-  testWidgets('toggle, timers, opt-in location, route churn, stale rounds, sleep and exit', (tester) async {
+  testWidgets('toggle, timers, location help, route churn, stale rounds, sleep and exit', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final probes = <PendingProbe>[];
     final device = FakeDevice();
@@ -472,23 +487,34 @@ void main() {
     expect(find.text('Off'), findsOneWidget);
     await tester.pump(const Duration(hours: 1));
     expect(probes, isEmpty);
+    device.locationOn = true;
     await tester.tap(find.byType(Switch).first);
     await tester.pump(Duration.zero);
     expect(probes, hasLength(1));
-    expect(device.reads, 0);
+    expect(find.text('Use device location'), findsNothing);
     probes.first.answer.complete(clean);
     await tester.pump(Duration.zero);
-    expect(find.text('Partial coverage'), findsOneWidget);
+    expect(device.reads, 1);
+    expect(find.text('Needs attention'), findsOneWidget);
+    expect(find.text('How to fix'), findsOneWidget);
+    expect(find.text('Open location settings'), findsNothing);
+    await tester.tap(find.text('How to fix'));
+    await tester.pump();
+    expect(find.textContaining('turn it off'), findsOneWidget);
+    expect(find.text('Open location settings'), findsOneWidget);
+    device.locationOn = false;
     await tester.pump(ShieldMonitor.interval);
     expect(probes, hasLength(2));
-    await monitor.setLocation(true);
-    await tester.pump(Duration.zero);
-    expect(probes, hasLength(3));
-    expect(device.reads, 1);
-    probes[1].answer.complete(const ShieldSample());
-    probes[2].answer.complete(clean);
+    probes[1].answer.complete(clean);
     await tester.pump(Duration.zero);
     expect(monitor.report?.level, 'High protection');
+    expect(find.text('How to fix'), findsNothing);
+    // A change right after a check waits out the one-minute spacing.
+    monitor.networkChanged();
+    await tester.pump(ShieldMonitor.minSpacing);
+    expect(probes, hasLength(3));
+    probes[2].answer.complete(clean);
+    await tester.pump(Duration.zero);
     monitor.networkChanged();
     monitor.networkChanged();
     expect(monitor.report, isNull);

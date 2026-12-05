@@ -5,23 +5,24 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:geolocator_platform_interface/geolocator_platform_interface.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'shield_report.dart';
-import 'shield_countries.dart';
 
+/// What the Connection shield reads from this device. It never reads the
+/// device's position: it only asks whether location services are switched
+/// on, which needs no location permission on any platform.
 class ShieldDevice {
   static const _android = MethodChannel('ir_net/shield_location');
-  static const freshness = Duration(hours: 2);
-  static const _timeout = Duration(seconds: 12);
-  StreamSubscription<Position>? _subscription;
-  Completer<DeviceFix?>? _pending;
-  DeviceFix? _cached;
-  DateTime? _cachedAt;
-  int _generation = 0;
-  bool _androidReading = false;
 
-  bool get _isAndroid => !kIsWeb && Platform.isAndroid;
-  bool get _isLinux => !kIsWeb && Platform.isLinux;
+  ShieldOs get os {
+    if (kIsWeb) return ShieldOs.web;
+    if (Platform.isAndroid) return ShieldOs.android;
+    if (Platform.isIOS) return ShieldOs.ios;
+    if (Platform.isMacOS) return ShieldOs.macos;
+    if (Platform.isWindows) return ShieldOs.windows;
+    return ShieldOs.linux;
+  }
 
   Future<String?> timeZone() async {
     try {
@@ -32,110 +33,92 @@ class ShieldDevice {
     }
   }
 
-  /// Called only from the user's location switch.
-  Future<bool> requestPermission() async {
+  /// Whether location services are on, or null when this device can't say.
+  Future<bool?> locationServicesOn() async {
     try {
-      if (_isAndroid) {
-        return await _android.invokeMethod<bool>('requestPermission') ?? false;
-      }
-      // GeoClue asks for authorization when a client first requests a fix.
-      if (_isLinux) return true;
-      final p = await GeolocatorPlatform.instance.requestPermission();
-      return p == LocationPermission.always || p == LocationPermission.whileInUse;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  DeviceFix? get cachedLocation {
-    final at = _cachedAt;
-    if (at == null) return null;
-    final age = DateTime.now().difference(at);
-    return age.isNegative || age >= freshness ? null : _cached;
-  }
-
-  Future<DeviceFix?> location() async {
-    final generation = _generation;
-    final cached = cachedLocation;
-    if (cached != null) return cached;
-    try {
-      final boundaries = await rootBundle.load('assets/shield_countries.bin');
-      if (generation != _generation) return null;
-      if (_isAndroid) {
-        _androidReading = true;
-        final map = await _android.invokeMapMethod<String, dynamic>('read').timeout(_timeout);
-        if (map == null || generation != _generation) return null;
-        return _remember(map['lat'], map['lon'], map['accuracy'], map['time'], boundaries);
-      }
-      final geo = GeolocatorPlatform.instance;
-      if (!await geo.isLocationServiceEnabled()) return null;
-      if (!_isLinux) {
-        final permission = await geo.checkPermission();
-        if (permission != LocationPermission.always && permission != LocationPermission.whileInUse) {
-          return null;
-        }
-      }
-      if (generation != _generation) return null;
-      final done = _pending = Completer<DeviceFix?>();
-      final stream =
-          geo.getPositionStream(locationSettings: const LocationSettings(accuracy: LocationAccuracy.low));
-      _subscription = stream.listen((p) {
-        if (generation != _generation || done.isCompleted) return;
-        final fix =
-            _remember(p.latitude, p.longitude, p.accuracy, p.timestamp.millisecondsSinceEpoch, boundaries);
-        if (fix != null) done.complete(fix);
-      }, onError: (Object _) {
-        if (!done.isCompleted) done.complete(null);
-      }, onDone: () {
-        if (!done.isCompleted) done.complete(null);
-      });
-      return await done.future.timeout(_timeout, onTimeout: () => null);
+      return switch (os) {
+        ShieldOs.android => await _android.invokeMethod<bool>('isEnabled'),
+        // CLLocationManager.locationServicesEnabled, off the main thread.
+        ShieldOs.ios || ShieldOs.macos => await GeolocatorPlatform.instance.isLocationServiceEnabled(),
+        ShieldOs.windows => await _windowsLocationOn(),
+        ShieldOs.linux => await _gnomeLocationOn(),
+        ShieldOs.web => null,
+      };
     } catch (_) {
       return null;
-    } finally {
-      if (generation == _generation) stop();
     }
   }
 
-  DeviceFix? _remember(dynamic lat, dynamic lon, dynamic accuracy, dynamic time, ByteData boundaries) {
-    if (lat is! num ||
-        lon is! num ||
-        accuracy is! num ||
-        time is! num ||
-        !lat.isFinite ||
-        lat.abs() > 90 ||
-        !lon.isFinite ||
-        lon.abs() > 180 ||
-        !accuracy.isFinite ||
-        accuracy < 0 ||
-        !time.isFinite) {
-      return null;
+  /// Windows keeps the Location switches in the capability consent store:
+  /// the device-wide "Location services" under HKLM, "Let apps access your
+  /// location" under HKCU. Either one set to Deny keeps apps from it.
+  static Future<bool?> _windowsLocationOn() async {
+    const key = r'SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location';
+    Future<String?> value(String hive) async {
+      final r = await Process.run('reg', ['query', '$hive\\$key', '/v', 'Value']);
+      if (r.exitCode != 0) return null;
+      return parseRegValue(r.stdout.toString());
     }
-    final at = DateTime.fromMillisecondsSinceEpoch(time.toInt());
-    final age = DateTime.now().difference(at);
-    if (age.isNegative || age >= freshness) return null;
-    _cachedAt = at;
-    return _cached = (
-      lat: lat.toDouble(),
-      lon: lon.toDouble(),
-      accuracyKm: accuracy / 1000,
-      country: countryAt(boundaries, lat.toDouble(), lon.toDouble(), accuracy / 1000)
-    );
+
+    final (machine, user) = await (value('HKLM'), value('HKCU')).wait;
+    if (machine == null && user == null) return null;
+    return machine != 'Deny' && user != 'Deny';
   }
 
-  void stop({bool forget = false}) {
-    _generation++;
-    if (_pending?.isCompleted == false) _pending!.complete(null);
-    _pending = null;
-    _subscription?.cancel();
-    _subscription = null;
-    if (_androidReading) {
-      _androidReading = false;
-      unawaited(_android.invokeMethod<void>('cancel').catchError((Object _) {}));
-    }
-    if (forget) {
-      _cachedAt = null;
-      _cached = null;
+  /// The data of the `Value` line in `reg query … /v Value` output.
+  @visibleForTesting
+  static String? parseRegValue(String output) =>
+      RegExp(r'^\s+Value\s+REG_\w+\s+(\S+)', multiLine: true).firstMatch(output)?.group(1);
+
+  /// GNOME's Privacy → Location switch. Other desktops have no common one.
+  static Future<bool?> _gnomeLocationOn() async {
+    final r = await Process.run('gsettings', ['get', 'org.gnome.system.location', 'enabled']);
+    final out = r.stdout.toString().trim();
+    return r.exitCode != 0
+        ? null
+        : out == 'true'
+            ? true
+            : (out == 'false' ? false : null);
+  }
+
+  bool get canOpenLocationSettings => switch (os) {
+        ShieldOs.android || ShieldOs.macos || ShieldOs.windows || ShieldOs.linux => true,
+        ShieldOs.ios || ShieldOs.web => false,
+      };
+
+  bool get canOpenDateTimeSettings => canOpenLocationSettings;
+
+  Future<void> openLocationSettings() => _open(
+        android: 'openLocationSettings',
+        macos: 'x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices',
+        windows: 'ms-settings:privacy-location',
+        gnome: 'location',
+      );
+
+  Future<void> openDateTimeSettings() => _open(
+        android: 'openDateSettings',
+        macos: 'x-apple.systempreferences:com.apple.Date-Time-Settings.extension',
+        windows: 'ms-settings:dateandtime',
+        gnome: 'datetime',
+      );
+
+  Future<void> _open(
+      {required String android, required String macos, required String windows, required String gnome}) async {
+    try {
+      switch (os) {
+        case ShieldOs.android:
+          await _android.invokeMethod<void>(android);
+        case ShieldOs.macos:
+          await launchUrl(Uri.parse(macos));
+        case ShieldOs.windows:
+          await launchUrl(Uri.parse(windows));
+        case ShieldOs.linux:
+          await Process.start('gnome-control-center', [gnome], mode: ProcessStartMode.detached);
+        case ShieldOs.ios || ShieldOs.web:
+          break;
+      }
+    } catch (_) {
+      // The help text names the setting, so a missing settings app is harmless.
     }
   }
 }

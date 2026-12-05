@@ -1,16 +1,32 @@
 import 'dart:convert';
-import 'dart:math' as math;
 
 import '../v2ray/models.dart';
 import 'zone_aliases.dart';
 
 enum ShieldFinding { match, review, exposed, unknown }
 
+enum ShieldOs { android, ios, macos, windows, linux, web }
+
+/// One-tap fixes a help panel can offer. The card hides those this device
+/// can't perform (iOS has no link into its Location or Date & Time settings).
+enum ShieldFix { tunnelMode, locationSettings, dateTimeSettings, androidVpnSettings, browserLeakTest }
+
+/// Why a finding matters and how to fix it, shown under the item.
+class ShieldHelp {
+  const ShieldHelp(this.why, this.steps, {this.fixes = const []});
+  final String why;
+  final List<String> steps;
+  final List<ShieldFix> fixes;
+}
+
 class ShieldCheck {
-  const ShieldCheck(this.name, this.finding, this.detail);
+  const ShieldCheck(this.name, this.finding, this.detail, {this.help});
   final String name;
   final ShieldFinding finding;
   final String detail;
+
+  /// Present for findings the user can act on.
+  final ShieldHelp? help;
 }
 
 /// Stable config IDs identify the VPN. The connection start identifies a
@@ -25,14 +41,10 @@ typedef ShieldRoute = ({
   bool android,
 });
 
-typedef DeviceFix = ({double lat, double lon, double accuracyKm, String? country});
 typedef ExitInfo = ({
   String ip,
   String? country,
   String? zone,
-  double? lat,
-  double? lon,
-  double? radiusKm,
 });
 
 class ShieldSample {
@@ -154,7 +166,16 @@ class CountryHistory {
         status,
         '${count(changes)} VPN country ${changes.length == 1 ? 'change' : 'changes'} · '
             '${count(switches)} VPN ${switches.length == 1 ? 'switch' : 'switches'} in 24 hours. '
-            '${frequent ? 'Frequent country changes. ' : ''}$current');
+            '${frequent ? 'Frequent country changes. ' : ''}$current',
+        help: frequent
+            ? ShieldHelp(
+                'Your VPN exit changed country ${count(changes)} times in 24 hours. Sites see you jump between '
+                'countries, which can trigger security checks or lock accounts.',
+                const [
+                  'In VPN, pick one server instead of Auto, or keep to servers in a single country.',
+                  'Avoid switching servers while you are signed in to sensitive accounts.',
+                ])
+            : null);
   }
 }
 
@@ -172,14 +193,162 @@ class ShieldReport {
   }
 }
 
-ShieldCheck _ipPath(String name, String? actual, String? reference, Set<String> prior,
+/// Fix steps that depend on how traffic leaves this device.
+class _Advice {
+  const _Advice(this.route, this.os);
+  final ShieldRoute route;
+  final ShieldOs os;
+
+  bool get irnet => route.mode != null;
+  bool get tunnel => route.mode == VpnMode.tunnel;
+
+  String? get killSwitch => switch (os) {
+        ShieldOs.android when irnet =>
+          'In Android\'s VPN settings, tap IRNet and turn on Always-on VPN and Block connections without VPN.',
+        ShieldOs.macos ||
+        ShieldOs.windows ||
+        ShieldOs.linux when irnet =>
+          'Turn on the kill switch in VPN, so nothing leaves while the VPN is down.',
+        _ => null,
+      };
+
+  /// Keep every app's traffic inside IRNet's tunnel.
+  List<String> get routeSteps => [
+        if (!irnet) 'Connect with IRNet in Tunnel mode, or turn on leak protection in the VPN app you use.',
+        if (irnet && !tunnel) 'Switch IRNet to Tunnel mode so every app goes through the VPN. It reconnects.',
+        if (tunnel) 'Quit other VPN apps: two VPNs at once can send traffic around each other.',
+        if (killSwitch != null) killSwitch!,
+      ];
+
+  List<ShieldFix> get routeFixes => [
+        if (irnet && !tunnel) ShieldFix.tunnelMode,
+        if (irnet && os == ShieldOs.android) ShieldFix.androidVpnSettings,
+      ];
+
+  ShieldHelp? coverage() => switch (route.mode) {
+        VpnMode.proxy || VpnMode.service => ShieldHelp(
+            route.mode == VpnMode.service
+                ? 'Service mode only runs the local proxy: apps use the VPN only if you point them at it.'
+                : os == ShieldOs.android
+                    ? 'Proxy mode covers only apps you set to use IRNet\'s local SOCKS proxy. The rest of the '
+                        'phone, including calls and other UDP, goes out on your real connection.'
+                    : 'Proxy mode covers only apps that follow the system proxy. Other apps, and UDP such as '
+                        'WebRTC calls, go out on your real connection.',
+            routeSteps,
+            fixes: routeFixes),
+        _ => null,
+      };
+
+  ShieldHelp? location(bool on) => on
+      ? ShieldHelp(
+          'A VPN changes your IP address, not where your device says it is. With location services on, '
+          'apps and websites you allow can read your real position.',
+          [
+              switch (os) {
+                ShieldOs.android => 'Swipe down from the top of the screen and tap Location to turn it off, '
+                    'or turn it off in Location settings.',
+                ShieldOs.ios => 'Open Settings → Privacy & Security → Location Services and turn it off.',
+                ShieldOs.macos => 'Open System Settings → Privacy & Security → Location Services and turn it off.',
+                ShieldOs.windows => 'Open Settings → Privacy & security → Location and turn off Location services.',
+                ShieldOs.linux => 'Open Settings → Privacy → Location and turn off Location Services.',
+                ShieldOs.web => 'Turn off location services in this device\'s settings.',
+              },
+              'If you need it for maps or ride apps, turn it on only while you use them.',
+            ],
+          fixes: const [
+              ShieldFix.locationSettings
+            ])
+      : null;
+
+  ShieldHelp timeZone(String device, String exit) => ShieldHelp(
+          'Websites can read this device\'s time zone ($device). It doesn\'t fit where your VPN exits ($exit), '
+          'which hints that you use a VPN.',
+          [
+            'Pick a VPN server in a country that uses your time zone, so the two match.',
+            'Or set this device to $exit in Date & Time settings'
+                '${os == ShieldOs.ios ? ' (Settings → General → Date & Time)' : ''}: turn off setting the time '
+                'zone automatically first. Your clock then shows that zone\'s time.',
+          ],
+          fixes: const [
+            ShieldFix.dateTimeSettings
+          ]);
+
+  ShieldHelp protocolCountries(String v4, String v6) => ShieldHelp(
+          'IPv4 traffic exits in $v4 and IPv6 traffic in $v6. A site that sees both can tell you use a VPN.', const [
+        'Use a server whose IPv4 and IPv6 exits are in the same country.',
+        'Or turn off IPv6 on this device or your router, so only IPv4 is used.',
+      ]);
+
+  ShieldHelp exposed(String name) {
+    final udp = name.contains('UDP');
+    return ShieldHelp(
+        udp
+            ? 'UDP traffic, used by WebRTC calls and games, left outside the VPN and showed the address you '
+                'had before connecting.'
+            : '$name traffic left outside the VPN and showed the address you had before connecting.',
+        [
+          ...routeSteps,
+          if (name == 'IPv6') 'If your VPN server has no IPv6, turn off IPv6 on this device or your router.',
+          if (udp) 'Run the browser leak test. If it shows your real address, turn off WebRTC in the browser.',
+        ],
+        fixes: [
+          ...routeFixes,
+          if (udp) ShieldFix.browserLeakTest
+        ]);
+  }
+
+  ShieldHelp differs(String name) {
+    final udp = name.contains('UDP');
+    return ShieldHelp(
+        '$name left from a different address than the VPN reference. VPN servers with several exit '
+        'addresses cause this and it is then harmless; an address from your own internet provider would be a leak.',
+        [
+          'Tap Check now again. If the address changes between your VPN\'s exits, this is harmless.',
+          ...routeSteps,
+          if (udp) 'Run the browser leak test to see what WebRTC shows sites.',
+        ],
+        fixes: [
+          ...routeFixes,
+          if (udp) ShieldFix.browserLeakTest
+        ]);
+  }
+
+  ShieldHelp dns({required bool exposed}) => ShieldHelp(
+      exposed
+          ? 'A DNS lookup went out on your real connection, so your internet provider can see which sites '
+              'you open.'
+          : 'A DNS server you used before connecting still answered. Shared public DNS such as 8.8.8.8 can '
+              'cause this, so it may be harmless.',
+      [
+        ...routeSteps,
+        'If you set DNS servers by hand on this device or your router, remove them so the VPN\'s DNS is used.',
+        if (os == ShieldOs.android) 'Set Private DNS to Off or Automatic in Settings → Connections.',
+      ],
+      fixes: routeFixes);
+
+  /// Another VPN app: UDP and HTTPS used different exits.
+  ShieldHelp externalUdp() => const ShieldHelp(
+          'UDP left from a different address than HTTPS: the VPN you use may not carry UDP, so WebRTC calls '
+          'can show your real address.',
+          [
+            'Turn on UDP or WebRTC leak protection in that VPN app, if it has one.',
+            'Or connect with IRNet in Tunnel mode.',
+            'Run the browser leak test to see what sites can read.',
+          ],
+          fixes: [
+            ShieldFix.browserLeakTest
+          ]);
+}
+
+ShieldCheck _ipPath(String name, String? actual, String? reference, Set<String> prior, _Advice advice,
     {bool otherFamilyVerified = false}) {
   if (actual == null) {
     return ShieldCheck(name, ShieldFinding.unknown, 'No public address observed.');
   }
   if (reference == null && otherFamilyVerified && prior.contains(actual)) {
     return ShieldCheck(name, ShieldFinding.exposed,
-        '$actual · the address seen before connecting is still visible on this path.');
+        '$actual · the address seen before connecting is still visible on this path.',
+        help: advice.exposed(name));
   }
   if (reference == null) {
     return ShieldCheck(name, ShieldFinding.unknown, '$actual · no VPN reference for this address family.');
@@ -189,13 +358,15 @@ ShieldCheck _ipPath(String name, String? actual, String? reference, Set<String> 
   }
   if (prior.contains(actual)) {
     return ShieldCheck(name, ShieldFinding.exposed,
-        '$actual · exposes the address seen before the VPN. The reference exit is $reference.');
+        '$actual · exposes the address seen before the VPN. The reference exit is $reference.',
+        help: advice.exposed(name));
   }
   return ShieldCheck(name, ShieldFinding.review,
-      '$actual · differs from the reference exit $reference. A VPN can use multiple exits.');
+      '$actual · differs from the reference exit $reference. A VPN can use multiple exits.',
+      help: advice.differs(name));
 }
 
-ShieldCheck _dnsPath(ShieldSample s, Set<String> prior, Set<String> priorDns) {
+ShieldCheck _dnsPath(ShieldSample s, Set<String> prior, Set<String> priorDns, _Advice advice) {
   const name = 'DNS resolvers';
   if (s.systemDns.isEmpty) {
     return const ShieldCheck(name, ShieldFinding.unknown, 'No resolver answered the test.');
@@ -213,14 +384,31 @@ ShieldCheck _dnsPath(ShieldSample s, Set<String> prior, Set<String> priorDns) {
   }
   if (s.exitDns.isNotEmpty && other.intersection(prior).isNotEmpty) {
     return ShieldCheck(name, ShieldFinding.exposed,
-        '$observed · a DNS query exposed the public address seen before the VPN.');
+        '$observed · a DNS query exposed the public address seen before the VPN.',
+        help: advice.dns(exposed: true));
   }
   if (s.exitDns.isNotEmpty && other.intersection(priorDns).isNotEmpty) {
     return ShieldCheck(name, ShieldFinding.review,
-        '$observed · a resolver used before connecting differs from the VPN resolver. Public DNS can be shared.');
+        '$observed · a resolver used before connecting differs from the VPN resolver. Public DNS can be shared.',
+        help: advice.dns(exposed: false));
   }
   return ShieldCheck(
       name, ShieldFinding.unknown, '$observed · resolver observed. Its route could not be verified.');
+}
+
+/// Location services aren't compared with anything: the shield never reads
+/// a position. With them on, apps can learn where the device really is.
+ShieldCheck? _locationServices(bool? on, _Advice advice) {
+  const name = 'Location services';
+  // Browsers don't say whether the device's location services are on.
+  if (advice.os == ShieldOs.web) return null;
+  if (on == null) {
+    return const ShieldCheck(name, ShieldFinding.unknown, 'Couldn\'t tell whether location services are on.');
+  }
+  return on
+      ? ShieldCheck(name, ShieldFinding.review, 'On · apps you allow can read where you really are.',
+          help: advice.location(true))
+      : const ShieldCheck(name, ShieldFinding.match, 'Off · apps can\'t read this device\'s location.');
 }
 
 ShieldReport assessShield(
@@ -229,35 +417,41 @@ ShieldReport assessShield(
     required CountryHistory history,
     required DateTime now,
     required String? deviceZone,
-    required DeviceFix? fix,
+    required bool? locationOn,
+    required ShieldOs os,
     Set<String> priorAddresses = const {},
     Set<String> priorDns = const {}}) {
+  final advice = _Advice(route, os);
   final exit = sample.exit;
   final zone = exit?.zone;
   final scope = switch (route.mode) {
     VpnMode.tunnel => const ShieldCheck('VPN coverage', ShieldFinding.match,
         'IRNet tunnel is connected. App and destination exclusions still apply.'),
-    VpnMode.proxy || VpnMode.service => const ShieldCheck(
-        'VPN coverage', ShieldFinding.review, 'Only traffic sent to the IRNet proxy is covered.'),
+    VpnMode.proxy || VpnMode.service => ShieldCheck(
+        'VPN coverage', ShieldFinding.review, 'Only traffic sent to the IRNet proxy is covered.',
+        help: advice.coverage()),
     null => const ShieldCheck('VPN coverage', ShieldFinding.unknown,
         'IRNet has no connected tunnel. External VPN coverage is unverified.'),
   };
+  final location = _locationServices(locationOn, advice);
   final checks = [
     scope,
-    _location(exit, fix),
+    if (location != null) location,
     if (deviceZone == null || zone == null)
       const ShieldCheck('Time zone', ShieldFinding.unknown, 'Device or exit time zone unavailable.')
+    else if (canonicalZone(deviceZone) == canonicalZone(zone))
+      ShieldCheck('Time zone', ShieldFinding.match, 'Device $deviceZone · exit $zone')
     else
-      ShieldCheck(
-          'Time zone',
-          canonicalZone(deviceZone) == canonicalZone(zone) ? ShieldFinding.match : ShieldFinding.review,
-          'Device $deviceZone · exit $zone'),
+      ShieldCheck('Time zone', ShieldFinding.review, 'Device $deviceZone · exit $zone',
+          help: advice.timeZone(deviceZone, zone)),
     history.check(route.vpn, route.proxy == null ? null : exit?.country),
   ];
-  if (sample.ipv4?.country != null && sample.ipv6?.country != null) {
-    final same = sample.ipv4!.country == sample.ipv6!.country;
-    checks.add(ShieldCheck('Exit countries by protocol', same ? ShieldFinding.match : ShieldFinding.review,
-        'IPv4 ${sample.ipv4!.country} · IPv6 ${sample.ipv6!.country}'));
+  final c4 = sample.ipv4?.country, c6 = sample.ipv6?.country;
+  if (c4 != null && c6 != null) {
+    checks.add(c4 == c6
+        ? ShieldCheck('Exit countries by protocol', ShieldFinding.match, 'IPv4 $c4 · IPv6 $c6')
+        : ShieldCheck('Exit countries by protocol', ShieldFinding.review, 'IPv4 $c4 · IPv6 $c6',
+            help: advice.protocolCountries(c4, c6)));
   }
   final protocols = <ShieldCheck>[];
   if (route.proxy == null) {
@@ -277,10 +471,11 @@ ShieldReport assessShield(
     if (udp == null || sample.ipv4 == null) {
       protocols.add(const ShieldCheck(
           'UDP (STUN)', ShieldFinding.unknown, 'No comparable UDP and HTTPS IPv4 addresses.'));
+    } else if (udp == sample.ipv4!.ip) {
+      protocols.add(ShieldCheck('UDP (STUN)', ShieldFinding.match, '$udp · matches the HTTPS IPv4 address.'));
     } else {
-      final same = udp == sample.ipv4!.ip;
-      protocols.add(ShieldCheck('UDP (STUN)', same ? ShieldFinding.match : ShieldFinding.review,
-          '$udp · ${same ? 'matches' : 'differs from'} the HTTPS IPv4 address.'));
+      protocols.add(ShieldCheck('UDP (STUN)', ShieldFinding.review, '$udp · differs from the HTTPS IPv4 address.',
+          help: advice.externalUdp()));
     }
   } else {
     if (route.android && !sample.systemPath) {
@@ -291,44 +486,13 @@ ShieldReport assessShield(
             'Observed through the proxy · ${sample.exitDns.join(', ')}.'));
       }
     } else {
-      protocols.add(_ipPath('IPv4', sample.system4, sample.ipv4?.ip, priorAddresses));
-      protocols.add(_ipPath('IPv6', sample.system6, sample.ipv6?.ip, priorAddresses,
+      protocols.add(_ipPath('IPv4', sample.system4, sample.ipv4?.ip, priorAddresses, advice));
+      protocols.add(_ipPath('IPv6', sample.system6, sample.ipv6?.ip, priorAddresses, advice,
           otherFamilyVerified: sample.ipv4 != null && !priorAddresses.contains(sample.ipv4!.ip)));
-      protocols.add(_dnsPath(sample, priorAddresses, priorDns));
+      protocols.add(_dnsPath(sample, priorAddresses, priorDns, advice));
     }
     protocols.add(_ipPath(route.android && !sample.systemPath ? 'VPN UDP relay (STUN)' : 'UDP (STUN)',
-        sample.udp, sample.ipv4?.ip, priorAddresses));
+        sample.udp, sample.ipv4?.ip, priorAddresses, advice));
   }
   return ShieldReport(now, checks, protocols);
-}
-
-ShieldCheck _location(ExitInfo? exit, DeviceFix? fix) {
-  const name = 'Device location';
-  if (fix == null) {
-    return const ShieldCheck(name, ShieldFinding.unknown, 'No recent device location available.');
-  }
-  if (fix.country != null && exit?.country != null) {
-    return ShieldCheck(name, fix.country == exit!.country ? ShieldFinding.match : ShieldFinding.review,
-        'Device ${fix.country} · exit ${exit.country}');
-  }
-  if (exit?.lat == null || exit?.lon == null || exit?.radiusKm == null) {
-    return const ShieldCheck(name, ShieldFinding.unknown, 'No exit location with a known accuracy radius.');
-  }
-  double rad(double d) => d * math.pi / 180;
-  final a = math.pow(math.sin(rad(exit!.lat! - fix.lat) / 2), 2) +
-      math.cos(rad(fix.lat)) * math.cos(rad(exit.lat!)) * math.pow(math.sin(rad(exit.lon! - fix.lon) / 2), 2);
-  final distance = 12742 * math.asin(math.sqrt(a.clamp(0, 1)));
-  final uncertainty = exit.radiusKm! + fix.accuracyKm;
-  // IP databases estimate an area. Only rate proximity when the accuracy
-  // circles put the device clearly inside or outside the 100 km allowance.
-  final finding = distance - uncertainty > 100
-      ? ShieldFinding.review
-      : distance + uncertainty <= 100
-          ? ShieldFinding.match
-          : ShieldFinding.unknown;
-  return ShieldCheck(
-      name,
-      finding,
-      'About ${distance.round()} km from the estimated exit'
-      ' · ±${uncertainty.ceil()} km. Country uncertain. Comparing proximity within 100 km.');
 }

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Connection shield compares your approximate device location with your connection exit on this device.</string>
+	<string>IRNet never reads your location. Connection shield only checks whether Location Services are on, so it can suggest turning them off.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>

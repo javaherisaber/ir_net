@@ -70,18 +70,10 @@ class ShieldProbe {
     if (kIsWeb && !_validAddress(ip)) return null;
     final country = json?['country_code'];
     final zone = json?['time_zone'];
-    double? number(String key, double min, double max) {
-      final value = json?[key];
-      return value is num && value >= min && value <= max ? value.toDouble() : null;
-    }
-
     return (
       ip: kIsWeb ? ip : InternetAddress(ip).address,
       country: country is String && CountryHistory.validCountry(country) ? country : null,
       zone: zone is String && zone.isNotEmpty ? zone : null,
-      lat: number('latitude', -90, 90),
-      lon: number('longitude', -180, 180),
-      radiusKm: number('accuracy_radius', 0, 20000)
     );
   }
 

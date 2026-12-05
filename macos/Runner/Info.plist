@@ -2,8 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>NSLocationUsageDescription</key>
-	<string>Connection shield compares your approximate device location with your connection exit on this device.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Call quality checks your microphone's level and delay. Nothing it hears is saved or sent.</string>
 	<key>NSCameraUsageDescription</key>

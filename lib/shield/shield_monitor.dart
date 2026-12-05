@@ -30,7 +30,6 @@ class ShieldMonitor extends ChangeNotifier {
   static const interval = Duration(minutes: 15);
   static const minSpacing = Duration(minutes: 1);
   static const _enabledKey = 'shield.enabled';
-  static const _locationKey = 'shield.location';
   static const _historyKey = 'shield.vpnHistory.v2';
   SharedPreferences? _prefs;
   Future<void>? _init;
@@ -48,9 +47,6 @@ class ShieldMonitor extends ChangeNotifier {
   bool _background = false;
   bool _online = true;
   bool enabled = false;
-  bool useLocation = false;
-  bool requestingLocation = false;
-  String? locationMessage;
   ShieldReport? report;
   bool get checking => _active != null;
   bool get ready => _prefs != null;
@@ -71,7 +67,9 @@ class ShieldMonitor extends ChangeNotifier {
     if (_closed) return;
     _prefs = prefs;
     enabled = prefs.getBool(_enabledKey) ?? false;
-    useLocation = prefs.getBool(_locationKey) ?? false;
+    // Earlier versions could read the device's position. It is no longer
+    // read at all, so drop that opt-in.
+    if (prefs.containsKey('shield.location')) await prefs.remove('shield.location');
     // The old counter mixed direct and VPN observations. Its timestamps
     // contain no route information from which to rebuild a VPN-only count.
     if (prefs.containsKey('shield.countries')) await prefs.remove('shield.countries');
@@ -92,7 +90,6 @@ class ShieldMonitor extends ChangeNotifier {
   Future<void> setEnabled(bool value) async {
     await initialize();
     if (_closed || value == enabled) return;
-    _enableSession++;
     enabled = value;
     if (value) {
       _start();
@@ -108,51 +105,20 @@ class ShieldMonitor extends ChangeNotifier {
       _lastHint = null;
       _lastSavedAt = null;
       _alertedPaths.clear();
-      locationMessage = null;
-      useLocation = false;
-      device.stop(forget: true);
     }
     notifyListeners();
     await Future.wait([
       _prefs!.setBool(_enabledKey, value),
-      if (!value) ...[_prefs!.remove(_historyKey), _prefs!.remove(_locationKey)],
+      if (!value) _prefs!.remove(_historyKey),
     ]);
   }
 
-  Future<void> setLocation(bool value) async {
-    if (!enabled || requestingLocation || value == useLocation) return;
-    if (value) {
-      final revision = _enableSession;
-      requestingLocation = true;
-      notifyListeners();
-      final allowed = await device.requestPermission();
-      requestingLocation = false;
-      if (_closed || !enabled || revision != _enableSession) {
-        if (!_closed) notifyListeners();
-        return;
-      }
-      locationMessage = allowed ? null : 'Allow location in device settings to include this check.';
-      if (!allowed) {
-        notifyListeners();
-        return;
-      }
-    }
-    useLocation = value;
-    device.stop(forget: true);
-    _cancel();
-    _schedule(Duration.zero);
-    notifyListeners();
-    await _prefs!.setBool(_locationKey, value);
-  }
-
-  int _enableSession = 0;
   void _cancel() {
     _revision++;
     _timer?.cancel();
     _timer = null;
     _active?.close();
     _active = null;
-    device.stop();
     report = null;
   }
 
@@ -233,13 +199,8 @@ class ShieldMonitor extends ChangeNotifier {
   void setBackground(bool value) {
     if (_background == value) return;
     _background = value;
-    if (monitorInBackground) {
-      // Android can run in its existing foreground process. Never start a
-      // location sensor while the app is in the background or wake the OS.
-      if (value && enabled) device.stop();
-    } else {
-      networkChanged();
-    }
+    // Android can keep checking in its existing foreground process.
+    if (!monitorInBackground) networkChanged();
   }
 
   void _schedule(Duration delay) {
@@ -262,12 +223,11 @@ class ShieldMonitor extends ChangeNotifier {
     final probe = _active = makeProbe();
     notifyListeners();
     try {
-      final (sample, zone, fix) = await (
+      final (sample, zone, locationOn) = await (
         probe.measure(path).timeout(const Duration(seconds: 9), onTimeout: () => const ShieldSample()),
         device.timeZone().timeout(const Duration(seconds: 3), onTimeout: () => null),
-        useLocation && !_background
-            ? device.location().timeout(const Duration(seconds: 14), onTimeout: () => null)
-            : Future<DeviceFix?>.value(useLocation ? device.cachedLocation : null),
+        // Only whether the switch is on: no position is ever read.
+        device.locationServicesOn().timeout(const Duration(seconds: 3), onTimeout: () => null),
       ).wait;
       if (revision != _revision || !_canRun || path != route()) return;
       final time = now();
@@ -285,7 +245,8 @@ class ShieldMonitor extends ChangeNotifier {
           history: _history,
           now: time,
           deviceZone: zone,
-          fix: fix,
+          locationOn: locationOn,
+          os: device.os,
           priorAddresses: fresh ? _prior : {},
           priorDns: fresh ? _priorDns : {});
       final current = report!;
@@ -302,7 +263,6 @@ class ShieldMonitor extends ChangeNotifier {
     } finally {
       probe.close();
       if (revision == _revision && !_closed) {
-        device.stop();
         _active = null;
         _schedule(interval);
         notifyListeners();
@@ -315,7 +275,6 @@ class ShieldMonitor extends ChangeNotifier {
     _closed = true;
     _routes?.cancel();
     _cancel();
-    device.stop(forget: true);
     super.dispose();
   }
 }

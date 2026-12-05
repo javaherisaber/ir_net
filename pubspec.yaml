@@ -54,11 +54,9 @@ dependencies:
   mobile_scanner: ^7.5.0
   zxing2: ^0.2.4
   file_selector: ^1.1.0
+  # Connection shield: only whether Location Services are on (iOS, macOS).
   geolocator_platform_interface: ^4.4.1
   geolocator_apple: ^2.4.4
-  geolocator_windows: ^0.2.5
-  geolocator_web: ^4.1.1
-  geolocator_linux: ^0.2.0
   flutter_timezone: ^5.0.0
   web: ^1.1.1
   # Firebase Analytics + Crashlytics, Android only (lib/utils/firebase.dart).
@@ -107,7 +105,7 @@ msix_config:
   publisher_display_name: BuildToApp
   identity_name: com.buildtoapp.irnet
   msix_version: 1.0.0.0
-  capabilities: internetClient, location, microphone, webcam
+  capabilities: internetClient, microphone, webcam
   install_certificate: true
   app_installer:
     publish_folder_path: build\windows\runner\Release

@@ -7,7 +7,6 @@ list(APPEND FLUTTER_PLUGIN_LIST
   connectivity_plus
   file_selector_windows
   flutter_timezone
-  geolocator_windows
   launch_at_startup
   screen_retriever
   sentry_flutter
