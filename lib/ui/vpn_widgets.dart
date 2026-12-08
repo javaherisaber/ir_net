@@ -12,6 +12,9 @@ import 'package:ir_net/utils/firebase.dart';
 import 'package:ir_net/v2ray/app_list.dart';
 import 'package:ir_net/v2ray/qr_image.dart';
 import 'package:ir_net/v2ray/routing_rules.dart';
+import 'package:ir_net/v2ray/share/share_controller.dart';
+import 'package:ir_net/v2ray/share/share_models.dart';
+import 'package:ir_net/v2ray/share/share_pairing.dart' show PairingException;
 import 'package:ir_net/v2ray/share_link.dart';
 import 'package:ir_net/v2ray_bloc.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -21,10 +24,12 @@ import 'components.dart';
 import 'connection_widgets.dart' show copyToClipboard;
 import 'format.dart';
 import 'qr_scan_screen.dart';
+import 'quality_widgets.dart' show SegmentedPills;
 import 'theme.dart';
 
 part 'vpn_settings_cards.dart';
 part 'vpn_share.dart';
+part 'vpn_lan_share.dart';
 
 // ───────────────────────────── helpers ─────────────────────────────
 
@@ -96,14 +101,15 @@ void _toast(BuildContext context, String message) {
   ));
 }
 
-bool get _canUseCamera => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+bool get _canUseCamera => debugShareAsPhone ?? (!kIsWeb && (Platform.isAndroid || Platform.isIOS));
 
 // ───────────────────────────── import ─────────────────────────────
 
-enum VpnImport { clipboard, camera, image, wireGuardFile, manual }
+enum VpnImport { clipboard, camera, image, wireGuardFile, manual, shareCode }
 
-/// Runs one of the import flows and reports the outcome.
-Future<void> runVpnImport(BuildContext context, VpnImport how) async {
+/// Runs one of the import flows and reports the outcome. [scanTitle]: what
+/// the camera says it's scanning for.
+Future<void> runVpnImport(BuildContext context, VpnImport how, {String? scanTitle}) async {
   String? text;
   String? nameHint;
   switch (how) {
@@ -117,7 +123,7 @@ Future<void> runVpnImport(BuildContext context, VpnImport how) async {
       text = await Navigator.of(context).push<String>(
         MaterialPageRoute(
           settings: const RouteSettings(name: 'QR scan'),
-          builder: (_) => const QrScanScreen(),
+          builder: (_) => scanTitle == null ? const QrScanScreen() : QrScanScreen(title: scanTitle),
           fullscreenDialog: true,
         ),
       );
@@ -156,8 +162,17 @@ Future<void> runVpnImport(BuildContext context, VpnImport how) async {
     case VpnImport.manual:
       text = await showDialog<String>(context: context, builder: (_) => const _ManualImportDialog());
       if (text == null || text.trim().isEmpty) return;
+    case VpnImport.shareCode:
+      // Pairs and adds the config itself.
+      await showJoinShareDialog(context);
+      return;
   }
   if (!context.mounted) return;
+  // A sharing device's QR code (or its link, pasted): pair with it.
+  if (ShareInvite.parse(text) case final invite? when bloc.v2ray.share.supported) {
+    await showJoinShareDialog(context, invite: invite);
+    return;
+  }
   _toast(context, 'Importing…');
   final result = await bloc.v2ray.importText(text, nameHint: nameHint);
   Analytics.event('vpn_config_import', {
@@ -233,6 +248,7 @@ class VpnAddButton extends StatelessWidget {
         _menuItem(VpnImport.image, Icons.image_outlined, 'QR code from image'),
         _menuItem(VpnImport.wireGuardFile, Icons.description_outlined, 'WireGuard .conf file'),
         _menuItem(VpnImport.manual, Icons.edit_outlined, 'Type or paste a link'),
+        if (bloc.v2ray.share.supported) _menuItem(VpnImport.shareCode, Icons.devices, 'Another device\'s shared VPN'),
       ],
       child: IgnorePointer(
         child: AppButton(label: label, icon: Icons.add, height: height, onPressed: () {}),
@@ -284,10 +300,22 @@ class _VpnSectionState extends State<VpnSection> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             VpnHeroCard(state: s, compact: widget.compact),
+            if (!kIsWeb && Platform.isIOS) ...[
+              const SizedBox(height: 12),
+              const _Note(
+                  'To use the VPN another device shares with IRNet, open Share › Add a device on it, tap "No IRNet '
+                  'on it?" and scan the code it makes with the WireGuard app.',
+                  color: AppColors.text3),
+            ],
             const SizedBox(height: 14),
-            _tabs(s),
+            ListenableBuilder(listenable: bloc.v2ray.share, builder: (_, __) => _tabs(s)),
             const SizedBox(height: 14),
-            if (_tab == 0) ..._configs(s, groups) else VpnRoutingView(state: s, compact: widget.compact),
+            if (_tab == 0)
+              ..._configs(s, groups)
+            else if (_tab == 2 && bloc.v2ray.share.supported)
+              VpnShareView(state: s, compact: widget.compact)
+            else
+              VpnRoutingView(state: s, compact: widget.compact),
           ],
         );
       },
@@ -342,6 +370,10 @@ class _VpnSectionState extends State<VpnSection> {
           tab(0, 'Configs', badge: '${s.profiles.length}'),
           const SizedBox(width: 4),
           tab(1, 'Settings', badge: issues > 0 ? '$issues ⚠' : null),
+          if (bloc.v2ray.share.supported) ...[
+            const SizedBox(width: 4),
+            tab(2, 'Share', badge: bloc.v2ray.share.enabled ? '●' : null),
+          ],
         ],
       ),
     );
@@ -589,7 +621,7 @@ class VpnHeroCard extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        const Overline('V2Ray VPN'),
+                        const Overline('VPN'),
                         const SizedBox(width: 8),
                         Text('· ${mode.label.toUpperCase()} MODE', style: AppText.overline(AppColors.text3)),
                       ],
@@ -2230,7 +2262,7 @@ class VpnSummaryCard extends StatelessWidget {
                     Row(
                       children: [
                         Flexible(
-                          child: Text('V2Ray VPN',
+                          child: Text('VPN',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: AppText.ui(13, FontWeight.w500, AppColors.text2)),

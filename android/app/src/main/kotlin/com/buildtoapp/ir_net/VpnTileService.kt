@@ -202,6 +202,7 @@ object QuickConnect {
                 record.optString("remark", "IRNet"),
                 config,
                 strings(record, "blockedApps"),
+                strings(record, "allowedApps"),
                 strings(record, "bypassSubnets"),
                 if (proxyOnly) AppConfigs.V2RAY_CONNECTION_MODES.PROXY_ONLY else AppConfigs.V2RAY_CONNECTION_MODES.VPN_TUN,
             )

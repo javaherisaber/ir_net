@@ -13,6 +13,7 @@ import 'mac_tunnel_helper.dart';
 import 'models.dart';
 import 'physical_interface.dart';
 import 'routing_rules.dart';
+import 'share/share_models.dart' show ShareEntry;
 import 'share_link.dart';
 import 'system_proxy.dart';
 import 'windows_tunnel_task.dart';
@@ -72,6 +73,8 @@ class ConnectOptions {
     this.rules = CompiledRules.empty,
     this.fragment,
     this.bypassApps = const [],
+    this.onlyApps = const [],
+    this.shareEntry,
   });
 
   final VpnMode mode;
@@ -83,6 +86,14 @@ class ConnectOptions {
 
   /// Apps that skip the VPN (Android packages; desktop process names/paths).
   final List<String> bypassApps;
+
+  /// "Only these apps use the VPN" (same kind of names); the others go
+  /// direct. When set, [bypassApps] is empty.
+  final List<String> onlyApps;
+
+  /// VPN sharing's loopback entry for the share core (lib/v2ray/share), once
+  /// sharing was set up.
+  final ShareEntry? shareEntry;
 }
 
 class EngineSession {
@@ -274,7 +285,9 @@ class DesktopVpnEngine implements VpnEngine {
         rules: rules,
         balanced: profiles,
         fragment: options.fragment,
-        bypassApps: options.bypassApps);
+        bypassApps: options.bypassApps,
+        onlyApps: _withSelf(options.onlyApps),
+        shareEntry: options.shareEntry);
 
     final XrayInstance instance;
     try {
@@ -315,6 +328,21 @@ class DesktopVpnEngine implements VpnEngine {
         httpProxy: '127.0.0.1:$http', socksProxy: '127.0.0.1:$socks', systemProxy: systemProxy, note: note);
   }
 
+  /// "Only these apps": IRNet itself too, so its own checks (IP location,
+  /// leaks) see the VPN the chosen apps get.
+  static List<String> _withSelf(List<String> apps) {
+    if (apps.isEmpty) return apps;
+    final exe = Platform.resolvedExecutable;
+    final String self;
+    final bundle = exe.indexOf('.app/');
+    if (Platform.isMacOS && bundle > 0) {
+      self = exe.substring(0, bundle + 5); // the app bundle, as a folder rule
+    } else {
+      self = p.basename(exe);
+    }
+    return apps.contains(self) ? apps : [...apps, self];
+  }
+
   /// Tunnel mode: the core runs with admin rights (one prompt) and takes
   /// over the system's routes; nothing else needs a proxy setting.
   Future<EngineSession> _connectTunnel(List<V2rayProfile> candidates, ConnectOptions options) async {
@@ -337,7 +365,9 @@ class DesktopVpnEngine implements VpnEngine {
         linuxResolved: resolved,
         balanced: profiles,
         fragment: options.fragment,
-        bypassApps: options.bypassApps);
+        bypassApps: options.bypassApps,
+        onlyApps: _withSelf(options.onlyApps),
+        shareEntry: options.shareEntry);
 
     final work = await ProcessXrayRunner.workDir();
     await _cleanOldTunnelDirs(work);
@@ -561,6 +591,8 @@ class DesktopVpnEngine implements VpnEngine {
   }
 
   /// Guards against killing an unrelated process that reused the pid.
+  static Future<bool> isOurCore(int pid) => _isOurCore(pid);
+
   static Future<bool> _isOurCore(int pid) async {
     try {
       if (Platform.isWindows) {
@@ -762,8 +794,9 @@ class AndroidVpnEngine implements VpnEngine {
     final random = Random.secure();
     final pass = List.generate(16, (_) => random.nextInt(16).toRadixString(16)).join();
     // Samsung keeps cloned apps out of a VPN with any app list, so with
-    // clones Xray reads the VPN itself and the bypass list moves into it.
+    // clones Xray reads the VPN itself and the app lists move into it.
     final xrayTun = tunnel && await _clonedApps();
+    final share = options.shareEntry;
     final Map<String, dynamic> config;
     if (xrayTun) {
       final pinned = await DesktopVpnEngine.pinServerAddresses(profiles);
@@ -776,7 +809,9 @@ class AndroidVpnEngine implements VpnEngine {
           hosts: pinned.hosts,
           balanced: pinned.profiles,
           fragment: options.fragment,
-          bypassAppIds: options.bypassApps.isEmpty ? const [] : await _appIds(options.bypassApps));
+          bypassAppIds: options.bypassApps.isEmpty ? const [] : await _appIds(options.bypassApps),
+          onlyAppIds: options.onlyApps.isEmpty ? const [] : await _appIds(options.onlyApps),
+          shareEntry: share);
     } else {
       config = XrayConfigBuilder.connection(profile,
           socksPort: socks,
@@ -785,15 +820,21 @@ class AndroidVpnEngine implements VpnEngine {
           rules: rules,
           httpAuth: (user: 'irnet', pass: pass),
           balanced: profiles,
-          fragment: options.fragment);
+          fragment: options.fragment,
+          shareEntry: share);
     }
-    // Apps that skip the VPN by package (Android's per-app exclusion); in
-    // Xray TUN mode Xray routes them direct instead.
-    final blockedApps = tunnel && !xrayTun && options.bypassApps.isNotEmpty ? options.bypassApps : null;
+    // Apps that skip the VPN, or the only ones in it, by package (Android's
+    // per-app lists); in Xray TUN mode Xray routes by app instead.
+    final perApp = tunnel && !xrayTun;
+    final blockedApps = perApp && options.bypassApps.isNotEmpty ? options.bypassApps : null;
+    final allowedApps = perApp && options.onlyApps.isNotEmpty ? options.onlyApps : null;
 
-    // Keep LAN and plain IP exclusions out of the tunnel altogether.
+    // Keep LAN and plain IP exclusions out of the tunnel altogether. While
+    // sharing, Xray TUN mode keeps LAN out regardless: IRNet is inside its
+    // own VPN there, and the share's answers to devices on this hotspot or
+    // Wi-Fi must not loop into it.
     final excluded = [
-      if (bypassLan) ...XrayConfigBuilder.lanCidrs.where((c) => !c.contains(':')),
+      if (bypassLan || (xrayTun && share != null)) ...XrayConfigBuilder.lanCidrs.where((c) => !c.contains(':')),
       ...rules.osIps.where((c) => !c.contains(':')),
     ];
     final routes = excluded.isEmpty ? null : XrayConfigBuilder.ipv4RoutesExcluding(excluded);
@@ -805,6 +846,7 @@ class AndroidVpnEngine implements VpnEngine {
         config: XrayConfigBuilder.encode(config),
         bypassSubnets: tunnel ? routes : null,
         blockedApps: blockedApps,
+        allowedApps: allowedApps,
         // Proxy mode: only the local proxy runs; apps use it if set to.
         proxyOnly: !tunnel,
         notificationDisconnectButtonName: 'Disconnect',
@@ -831,6 +873,7 @@ class AndroidVpnEngine implements VpnEngine {
       'remark': profiles.length > 1 ? 'Auto (${profiles.length} servers)' : profile.name,
       'config': XrayConfigBuilder.encode(config),
       'blockedApps': blockedApps,
+      'allowedApps': allowedApps,
       'bypassSubnets': tunnel ? routes : null,
       'proxyOnly': !tunnel,
       'profileId': profile.id,

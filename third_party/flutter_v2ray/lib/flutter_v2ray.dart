@@ -52,6 +52,11 @@ class FlutterV2ray {
   ///
   ///   specifically for Android.
   ///
+  /// allowedApps (IRNet patch):
+  ///
+  ///   When not empty, only these apps go through the VPN tunnel (and
+  ///   [blockedApps] is ignored). Package names, Android only.
+  ///
   /// bypassSubnets:
   ///
   ///     [Default = 0.0.0.0/0]
@@ -71,6 +76,7 @@ class FlutterV2ray {
     required String remark,
     required String config,
     List<String>? blockedApps,
+    List<String>? allowedApps,
     List<String>? bypassSubnets,
     bool proxyOnly = false,
     String notificationDisconnectButtonName = "DISCONNECT",
@@ -81,6 +87,7 @@ class FlutterV2ray {
       remark: remark,
       config: config,
       blockedApps: blockedApps,
+      allowedApps: allowedApps,
       proxyOnly: proxyOnly,
       bypassSubnets: bypassSubnets,
       notificationDisconnectButtonName: notificationDisconnectButtonName,

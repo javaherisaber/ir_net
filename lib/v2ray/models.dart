@@ -3,8 +3,10 @@
 library;
 
 import 'geo_assets.dart';
+import 'share/share_models.dart';
 
 export 'geo_assets.dart' show GeoAsset, GeoKind;
+export 'share/share_models.dart' show ShareTarget;
 
 enum V2rayProtocol {
   vless('VLESS'),
@@ -95,7 +97,11 @@ class WireGuardOptions {
     this.reserved = const [],
     this.keepAlive = 0,
     this.allowedIPs = const [],
+    this.share,
   });
+
+  /// Set when this config came from another IRNet's shared VPN.
+  final ShareTarget? share;
 
   /// The peer's (server's) public key.
   final String publicKey;
@@ -168,6 +174,27 @@ class V2rayProfile {
   bool get isUsable => problem == null;
 
   String get endpoint => address.contains(':') ? '[$address]:$port' : '$address:$port';
+
+  /// The device sharing this config, when it came from another IRNet's share.
+  ShareTarget? get share => wireguard?.share;
+
+  /// [address] (and [port]) replaced: a share's sharing device found at a
+  /// new address. Id and link stay, so selection and results keep matching.
+  V2rayProfile withAddress(String address, {int? port}) => V2rayProfile(
+        id: id,
+        link: link,
+        name: name,
+        protocol: protocol,
+        address: address,
+        port: port ?? this.port,
+        credential: credential,
+        encryption: encryption,
+        flow: flow,
+        stream: stream,
+        subscriptionId: subscriptionId,
+        problem: problem,
+        wireguard: wireguard,
+      );
 
   V2rayProfile copyWith({String? name}) => V2rayProfile(
         id: id,
@@ -421,6 +448,8 @@ class V2raySettings {
     this.fragmentOptions = FragmentOptions.defaults,
     this.iranDirect = false,
     this.bypassApps = const [],
+    this.appsOnly = false,
+    this.onlyApps = const [],
     this.connectOnLaunch = false,
     this.autoReconnect = true,
     this.notify = true,
@@ -449,6 +478,19 @@ class V2raySettings {
   /// or folders ("/Applications/Telegram.app/") on desktop.
   final List<String> bypassApps;
 
+  /// Per-app mode: only [onlyApps] use the VPN (everything else goes
+  /// direct) instead of [bypassApps] skipping it. Both lists are kept, so
+  /// switching back and forth loses neither.
+  final bool appsOnly;
+
+  /// The apps that use the VPN while [appsOnly] is on (same formats as
+  /// [bypassApps]).
+  final List<String> onlyApps;
+
+  /// The per-app lists in effect: (skip, only), one of them empty.
+  ({List<String> skip, List<String> only}) get appLists =>
+      appsOnly && onlyApps.isNotEmpty ? (skip: const [], only: onlyApps) : (skip: bypassApps, only: const []);
+
   /// Connect when IRNet starts (with launch at startup: at login).
   final bool connectOnLaunch;
 
@@ -467,6 +509,8 @@ class V2raySettings {
     FragmentOptions? fragmentOptions,
     bool? iranDirect,
     List<String>? bypassApps,
+    bool? appsOnly,
+    List<String>? onlyApps,
     bool? connectOnLaunch,
     bool? autoReconnect,
     bool? notify,
@@ -480,6 +524,8 @@ class V2raySettings {
         fragmentOptions: fragmentOptions ?? this.fragmentOptions,
         iranDirect: iranDirect ?? this.iranDirect,
         bypassApps: bypassApps ?? this.bypassApps,
+        appsOnly: appsOnly ?? this.appsOnly,
+        onlyApps: onlyApps ?? this.onlyApps,
         connectOnLaunch: connectOnLaunch ?? this.connectOnLaunch,
         autoReconnect: autoReconnect ?? this.autoReconnect,
         notify: notify ?? this.notify,
@@ -494,6 +540,8 @@ class V2raySettings {
         'fragmentOptions': fragmentOptions.toJson(),
         'iranDirect': iranDirect,
         'bypassApps': bypassApps,
+        'appsOnly': appsOnly,
+        'onlyApps': onlyApps,
         'connectOnLaunch': connectOnLaunch,
         'autoReconnect': autoReconnect,
         'notify': notify,
@@ -510,6 +558,8 @@ class V2raySettings {
             : FragmentOptions.defaults,
         iranDirect: json['iranDirect'] as bool? ?? false,
         bypassApps: (json['bypassApps'] as List?)?.whereType<String>().toList() ?? const [],
+        appsOnly: json['appsOnly'] as bool? ?? false,
+        onlyApps: (json['onlyApps'] as List?)?.whereType<String>().toList() ?? const [],
         connectOnLaunch: json['connectOnLaunch'] as bool? ?? false,
         autoReconnect: json['autoReconnect'] as bool? ?? true,
         notify: json['notify'] as bool? ?? true,

@@ -39,6 +39,38 @@ class V2rayStore {
   /// (read natively by VpnTileService.kt as "flutter.v2ray.quickConnect").
   static const _quickConnectKey = 'v2ray.quickConnect';
 
+  /// VPN sharing: this device's share (ShareSettings) and where shares it
+  /// connects to were last found.
+  static const _shareKey = 'v2ray.share';
+  static const _shareSeenKey = 'v2ray.shareSeen';
+
+  Future<Map<String, dynamic>?> loadShare() async => _loadJson(_shareKey);
+
+  Future<void> saveShare(Map<String, dynamic> value) async =>
+      (await SharedPreferences.getInstance()).setString(_shareKey, jsonEncode(value));
+
+  /// Share id (the sharing device's public key) → its last address.
+  Future<Map<String, String>> loadShareSeen() async {
+    final json = await _loadJson(_shareSeenKey);
+    return {
+      for (final e in (json ?? const {}).entries)
+        if (e.value is String) e.key: e.value as String,
+    };
+  }
+
+  Future<void> saveShareSeen(Map<String, String> value) async =>
+      (await SharedPreferences.getInstance()).setString(_shareSeenKey, jsonEncode(value));
+
+  static Future<Map<String, dynamic>?> _loadJson(String key) async {
+    final raw = (await SharedPreferences.getInstance()).getString(key);
+    if (raw == null) return null;
+    try {
+      return (jsonDecode(raw) as Map).cast<String, dynamic>();
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<V2raySnapshot> load() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key);

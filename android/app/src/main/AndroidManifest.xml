@@ -70,6 +70,18 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Continuous IP location monitoring for network privacy: updates the location notification as soon as the network or VPN changes" />
         </service>
+        <!-- VPN sharing (lib/v2ray/share): a WireGuard server for the user's
+             other devices, in its own process so it runs with the app closed
+             and a crash in it can't take the app or the VPN down. -->
+        <service
+            android:name=".VpnShareService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":share">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Shares this device's VPN with the user's other devices on the same hotspot or Wi-Fi, through a local WireGuard server the user turns on and stops from this notification" />
+        </service>
         <!-- "IRNet VPN" in Quick Settings: turns the VPN on and off. -->
         <service
             android:name=".VpnTileService"

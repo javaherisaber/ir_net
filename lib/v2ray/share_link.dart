@@ -472,6 +472,10 @@ class ShareLinkParser {
       reserved: reserved ?? const [],
       keepAlive: int.tryParse(first(['keepalive', 'persistentkeepalive'])) ?? 0,
       allowedIPs: _splitList(first(['allowedips'])),
+      // Another IRNet's shared VPN (lib/v2ray/share).
+      share: isWireGuardKey(first(['irnetshare']))
+          ? ShareTarget(hostId: first(['irnetshare']), hotspot: first(['irnethotspot']) == '1')
+          : null,
     );
     final cleanName = name.split(RegExp(r'[\r\n]')).first.replaceAll(RegExp(r'\s+'), ' ').trim();
     final where = endpoint.host.contains(':') ? '[${endpoint.host}]:${endpoint.port}' : '${endpoint.host}:${endpoint.port}';
@@ -594,6 +598,12 @@ class ShareLinkParser {
           final r = RegExp(r'^[#;]\s*reserved\s*[=:]\s*([0-9A-Za-z+/=,\s]+?)(\s*\(.*)?$', caseSensitive: false)
               .firstMatch(line);
           if (r != null) iface.putIfAbsent('reserved', () => r.group(1)!.trim());
+          // A config from another IRNet's share (its QR code for the WireGuard apps).
+          final s = RegExp(r'^[#;]\s*IRNet share\s*=\s*(\S+)(\s+hotspot)?\s*$', caseSensitive: false).firstMatch(line);
+          if (s != null) {
+            iface['irnetshare'] = s.group(1)!;
+            if (s.group(2) != null) iface['irnethotspot'] = '1';
+          }
           continue;
         }
         final h = header.firstMatch(line);
@@ -636,6 +646,8 @@ class ShareLinkParser {
         if (list(peer['allowedips']).isNotEmpty) 'allowedips': list(peer['allowedips']),
         // Not wg-quick, but some WARP generators write it.
         if ((iface['reserved'] ?? peer['reserved'] ?? '').isNotEmpty) 'reserved': iface['reserved'] ?? peer['reserved']!,
+        if (iface['irnetshare'] != null) 'irnetshare': iface['irnetshare']!,
+        if (iface['irnethotspot'] != null) 'irnethotspot': '1',
       };
       final label = confName ?? (name != null && name.trim().isNotEmpty ? name.trim() : null);
       final query = params.entries.map((e) => '${e.key}=${Uri.encodeComponent(e.value)}').join('&');

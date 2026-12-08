@@ -72,17 +72,25 @@ public class Utilities {
             JSONObject config_json = new JSONObject(config);
             try {
                 JSONArray inbounds = config_json.getJSONArray("inbounds");
+                // IRNet patch: the first SOCKS / HTTP inbound without a
+                // password is the local proxy (tun2socks connects to it);
+                // a later password-protected one is VPN sharing's entry.
+                boolean socksFound = false, httpFound = false;
                 for (int i = 0; i < inbounds.length(); i++) {
+                    JSONObject settings = inbounds.getJSONObject(i).optJSONObject("settings");
+                    boolean password = settings != null && "password".equals(settings.optString("auth"));
                     try {
-                        if (inbounds.getJSONObject(i).getString("protocol").equals("socks")) {
+                        if (!socksFound && !password && inbounds.getJSONObject(i).getString("protocol").equals("socks")) {
                             v2rayConfig.LOCAL_SOCKS5_PORT = inbounds.getJSONObject(i).getInt("port");
+                            socksFound = true;
                         }
                     } catch (Exception e) {
                         //ignore
                     }
                     try {
-                        if (inbounds.getJSONObject(i).getString("protocol").equals("http")) {
+                        if (!httpFound && inbounds.getJSONObject(i).getString("protocol").equals("http")) {
                             v2rayConfig.LOCAL_HTTP_PORT = inbounds.getJSONObject(i).getInt("port");
+                            httpFound = true;
                         }
                     } catch (Exception e) {
                         //ignore

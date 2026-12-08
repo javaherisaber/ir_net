@@ -27,6 +27,26 @@ void main() {
     expect(File('$dir/core/V2rayCoreManager.java').readAsStringSync(), contains('restartLoop'));
   });
 
+  test('only these apps: an allowed list, and no disallowed list beside it', () {
+    const dir = 'third_party/flutter_v2ray/android/src/main/java/com/github/blueboytm/flutter_v2ray';
+    final service = File('$dir/v2ray/services/V2rayVPNService.java').readAsStringSync();
+    expect(service, contains('builder.addAllowedApplication(app)'));
+    expect(service, contains('if (excludeApps && !onlyAllowed) {'));
+    expect(service, contains('if (excludeApps && !onlyAllowed && v2rayConfig.BLOCKED_APPS != null)'));
+    expect(File('$dir/FlutterV2rayPlugin.java').readAsStringSync(), contains('call.argument("allowed_apps")'));
+    expect(File('third_party/flutter_v2ray/lib/flutter_v2ray_method_channel.dart').readAsStringSync(),
+        contains('"allowed_apps": allowedApps'));
+    expect(File('android/app/src/main/kotlin/com/buildtoapp/ir_net/VpnTileService.kt').readAsStringSync(),
+        contains('strings(record, "allowedApps")'));
+  });
+
+  test('tun2socks uses the plain SOCKS inbound, not the share entry after it', () {
+    final utilities = File('third_party/flutter_v2ray/android/src/main/java/com/github/blueboytm/'
+            'flutter_v2ray/v2ray/utils/Utilities.java')
+        .readAsStringSync();
+    expect(utilities, contains('!socksFound && !password'));
+  });
+
   test('a VPN Android took away is reported as revoked, so IRNet leaves it off', () {
     const dir = 'third_party/flutter_v2ray/android/src/main/java/com/github/blueboytm/flutter_v2ray/v2ray';
     final service = File('$dir/services/V2rayVPNService.java').readAsStringSync();
@@ -38,4 +58,5 @@ void main() {
     expect(File('android/app/src/main/kotlin/com/buildtoapp/ir_net/VpnStatusStream.kt').readAsStringSync(),
         contains('"revoked" to intent.getBooleanExtra("REVOKED", false)'));
   });
+
 }

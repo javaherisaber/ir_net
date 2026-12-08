@@ -31,6 +31,7 @@ class MainActivity : FlutterActivity() {
     private var systemChannel: MethodChannel? = null
     private val mediaAccess by lazy { MediaAccess(this) }
     private var vpnStatus: VpnStatusStream? = null
+    private var lanShareStatus: LanShareStatusStream? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AppExit.cancel() // reopened while an exit was finishing
@@ -73,6 +74,13 @@ class MainActivity : FlutterActivity() {
         val status = VpnStatusStream(applicationContext)
         vpnStatus = status
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, VPN_STATUS_CHANNEL).setStreamHandler(status)
+
+        // VPN sharing (VpnShareService runs the share itself).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ir_net/lan_share")
+            .setMethodCallHandler(LanShare(applicationContext))
+        val shareStatus = LanShareStatusStream(applicationContext)
+        lanShareStatus = shareStatus
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "ir_net/lan_share_status").setStreamHandler(shareStatus)
 
         val system = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         systemChannel = system
@@ -134,6 +142,8 @@ class MainActivity : FlutterActivity() {
         systemChannel = null
         vpnStatus?.onCancel(null)
         vpnStatus = null
+        lanShareStatus?.onCancel(null)
+        lanShareStatus = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

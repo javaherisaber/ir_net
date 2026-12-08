@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'models.dart';
 import 'routing_rules.dart';
+import 'share/share_config.dart';
 import 'share_link.dart';
 
 /// Credentials for the local HTTP inbound (Android, where the proxy is
@@ -288,12 +289,17 @@ class XrayConfigBuilder {
     return (outbounds: outbounds, balanced: balanced);
   }
 
+  /// [onlyApps]: "only these apps use the VPN": after the direct rules
+  /// (LAN, Iranian sites, pass-through), those apps go to the VPN and every
+  /// other connection arriving on [appInbounds] goes direct.
   static List<Map<String, dynamic>> _rules({
     List<Map<String, dynamic>> lead = const [],
     required bool bypassLan,
     required CompiledRules rules,
     required List<String> bypassApps,
     required bool balanced,
+    List<String> onlyApps = const [],
+    List<String> appInbounds = const [],
   }) =>
       [
         ...lead,
@@ -304,6 +310,8 @@ class XrayConfigBuilder {
         if (bypassLan) {'domain': lanDomains, 'outboundTag': 'direct'},
         if (rules.domains.isNotEmpty) {'domain': rules.domains, 'outboundTag': 'direct'},
         if (rules.ips.isNotEmpty) {'ip': rules.ips, 'outboundTag': 'direct'},
+        if (onlyApps.isNotEmpty) {'process': onlyApps, if (balanced) 'balancerTag': 'auto' else 'outboundTag': 'proxy'},
+        if (onlyApps.isNotEmpty && appInbounds.isNotEmpty) {'inboundTag': appInbounds, 'outboundTag': 'direct'},
         if (balanced) {'network': 'tcp,udp', 'balancerTag': 'auto'},
       ];
 
@@ -334,6 +342,11 @@ class XrayConfigBuilder {
   /// Config for an actual connection: a SOCKS and an HTTP inbound on
   /// [listen], the proxy (or for Auto, [balanced]'s configs behind a
   /// balancer), and direct rules for apps, LAN and exclusions.
+  ///
+  /// [shareEntry]: the loopback entry the separate share core hands shared
+  /// devices' traffic to, which goes straight to the VPN (see
+  /// [ShareConfig.rules]). [onlyApps]: desktop "only these apps" (process
+  /// names or paths).
   static Map<String, dynamic> connection(
     V2rayProfile p, {
     required int socksPort,
@@ -346,6 +359,8 @@ class XrayConfigBuilder {
     List<V2rayProfile> balanced = const [],
     FragmentOptions? fragment,
     List<String> bypassApps = const [],
+    List<String> onlyApps = const [],
+    ShareEntry? shareEntry,
   }) {
     const sniffing = {
       'enabled': true,
@@ -379,6 +394,7 @@ class XrayConfigBuilder {
           },
           'sniffing': sniffing,
         },
+        if (shareEntry != null) ShareConfig.entryInbound(shareEntry),
       ],
       'outbounds': [
         ...proxies.outbounds,
@@ -386,7 +402,17 @@ class XrayConfigBuilder {
         {'tag': 'block', 'protocol': 'blackhole'},
       ],
       'routing': _routing(
-        _rules(bypassLan: bypassLan, rules: rules, bypassApps: bypassApps, balanced: proxies.balanced),
+        _rules(
+          lead: [
+            if (shareEntry != null) ...ShareConfig.rules(ShareConfig.entryTag, balanced: proxies.balanced),
+          ],
+          bypassLan: bypassLan,
+          rules: rules,
+          bypassApps: bypassApps,
+          balanced: proxies.balanced,
+          onlyApps: onlyApps,
+          appInbounds: const ['socks', 'http'],
+        ),
         rules,
         proxies.balanced,
       ),
@@ -424,6 +450,8 @@ class XrayConfigBuilder {
     List<V2rayProfile> balanced = const [],
     FragmentOptions? fragment,
     List<String> bypassApps = const [],
+    List<String> onlyApps = const [],
+    ShareEntry? shareEntry,
   }) {
     // Where system DNS can't be captured, let the proxy see the sniffed
     // name rather than an address a poisoned resolver may have handed out.
@@ -431,6 +459,7 @@ class XrayConfigBuilder {
     final proxies = _proxies(balanced.length > 1 ? balanced : [p], fragment: fragment, hosts: hosts);
     final routing = _rules(
       lead: [
+        if (shareEntry != null) ...ShareConfig.rules(ShareConfig.entryTag, balanced: proxies.balanced),
         {
           'inboundTag': ['tun'],
           'port': 53,
@@ -441,6 +470,8 @@ class XrayConfigBuilder {
       rules: rules,
       bypassApps: bypassApps,
       balanced: proxies.balanced,
+      onlyApps: onlyApps,
+      appInbounds: const ['tun'],
     );
     return {
       // No "access" key: the privileged helpers refuse log paths outright.
@@ -473,6 +504,8 @@ class XrayConfigBuilder {
           'protocol': 'http',
           'settings': <String, dynamic>{},
         },
+        // Loopback and password-protected, so the admin helpers accept it.
+        if (shareEntry != null) ShareConfig.entryInbound(shareEntry),
       ],
       'outbounds': [
         ...proxies.outbounds,
@@ -526,6 +559,8 @@ class XrayConfigBuilder {
     List<V2rayProfile> balanced = const [],
     FragmentOptions? fragment,
     List<String> bypassAppIds = const [],
+    List<String> onlyAppIds = const [],
+    ShareEntry? shareEntry,
   }) {
     const sniffing = {
       'enabled': true,
@@ -535,6 +570,7 @@ class XrayConfigBuilder {
     final proxies = _proxies(balanced.length > 1 ? balanced : [p], fragment: fragment, hosts: hosts);
     final routing = _rules(
       lead: [
+        if (shareEntry != null) ...ShareConfig.rules(ShareConfig.entryTag, balanced: proxies.balanced),
         // Before the DNS rule: a bypassed app's lookups go direct too. Only
         // the tunnel's connections have an app to look up.
         if (bypassAppIds.isNotEmpty)
@@ -553,6 +589,8 @@ class XrayConfigBuilder {
       rules: rules,
       bypassApps: const [],
       balanced: proxies.balanced,
+      onlyApps: onlyAppIds,
+      appInbounds: const ['tun'],
     );
     return {
       // No access log: it would list every connection on the phone.
@@ -586,6 +624,7 @@ class XrayConfigBuilder {
           },
           'sniffing': sniffing,
         },
+        if (shareEntry != null) ShareConfig.entryInbound(shareEntry),
       ],
       'outbounds': [
         for (final o in proxies.outbounds) _unbound(o),

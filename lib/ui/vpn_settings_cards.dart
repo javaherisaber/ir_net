@@ -227,7 +227,7 @@ class _FragmentCardState extends State<_FragmentCard> {
   }
 }
 
-/// Apps that skip the VPN (per-app split tunnelling).
+/// Apps that skip the VPN, or the only ones in it (per-app split tunnelling).
 class _AppsCard extends StatefulWidget {
   const _AppsCard({required this.state, required this.compact});
   final V2rayState state;
@@ -251,35 +251,59 @@ class _AppsCardState extends State<_AppsCard> {
 
   bool get _android => !kIsWeb && Platform.isAndroid;
 
+  bool get _only => widget.state.settings.appsOnly;
+
+  List<String> get _apps => _only ? widget.state.settings.onlyApps : widget.state.settings.bypassApps;
+
+  Future<void> _set(List<String> apps) => _only ? bloc.v2ray.setOnlyApps(apps) : bloc.v2ray.setBypassApps(apps);
+
   Future<void> _choose() async {
     final chosen = await showDialog<List<String>>(
       context: context,
-      builder: (_) => _AppPickerDialog(selected: widget.state.settings.bypassApps, apps: _known),
+      builder: (_) => _AppPickerDialog(selected: _apps, apps: _known),
     );
-    if (chosen != null) await bloc.v2ray.setBypassApps(chosen);
+    if (chosen != null) await _set(chosen);
   }
 
   @override
   Widget build(BuildContext context) {
-    final apps = widget.state.settings.bypassApps;
+    final apps = _apps;
     final tunnelOnly = widget.state.mode == VpnMode.proxy;
+    final String subtitle;
+    if (_only) {
+      subtitle = 'Only these apps go through the VPN; everything else uses your normal connection. '
+          '${apps.isEmpty ? 'Until you choose some, every app uses the VPN. ' : ''}'
+          '${_android ? 'Applies in Tunnel mode.' : 'IRNet itself is always included.'}';
+    } else if (_android) {
+      subtitle = 'These apps use your normal connection (e.g. Iranian banking apps). Applies in Tunnel mode.';
+    } else {
+      subtitle = 'These apps use your normal connection (e.g. Iranian banking apps). Works for all their traffic '
+          'in Tunnel mode; in Proxy mode apps that ignore the proxy go direct anyway.';
+    }
     return AppCard(
       padding: EdgeInsets.all(widget.compact ? 16 : 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _sectionTitle(
-            'Apps that skip the VPN',
-            subtitle: _android
-                ? 'These apps use your normal connection (e.g. Iranian banking apps). Applies in Tunnel mode.'
-                : 'These apps use your normal connection (e.g. Iranian banking apps). Works for all their traffic '
-                    'in Tunnel mode; in Proxy mode apps that ignore the proxy go direct anyway.',
+            _only ? 'Only these apps use the VPN' : 'Apps that skip the VPN',
+            subtitle: subtitle,
             trailing: AppButton(
               label: 'Choose',
               icon: Icons.apps,
               kind: AppButtonKind.outline,
               height: 34,
               onPressed: _choose,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SegmentedPills<bool>(
+              values: const [false, true],
+              selected: _only,
+              label: (only) => only ? 'Only chosen apps' : 'All but chosen apps',
+              onSelected: bloc.v2ray.setAppsOnly,
             ),
           ),
           if (apps.isNotEmpty) ...[
@@ -295,7 +319,7 @@ class _AppsCardState extends State<_AppsCard> {
                     backgroundColor: AppColors.card2,
                     side: const BorderSide(color: AppColors.line2),
                     deleteIconColor: AppColors.text3,
-                    onDeleted: () => bloc.v2ray.setBypassApps(apps.where((a) => a != app).toList()),
+                    onDeleted: () => _set(apps.where((a) => a != app).toList()),
                     tooltip: app,
                   ),
               ],

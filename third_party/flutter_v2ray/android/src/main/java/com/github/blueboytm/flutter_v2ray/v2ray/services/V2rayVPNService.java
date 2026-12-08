@@ -225,10 +225,30 @@ public class V2rayVPNService extends VpnService implements V2rayServicesListener
         builder.setMtu(1500);
         builder.addAddress("26.26.26.1", 30);
 
+        // IRNet patch: "only these apps": the VPN carries just the allowed
+        // apps. Android allows no disallowed list next to an allowed one, and
+        // needs none: the host app isn't allowed, so its sockets stay out.
+        boolean onlyAllowed = excludeApps && v2rayConfig.ALLOWED_APPS != null && !v2rayConfig.ALLOWED_APPS.isEmpty();
+        if (onlyAllowed) {
+            int allowed = 0;
+            for (String app : v2rayConfig.ALLOWED_APPS) {
+                if (app.equals(getPackageName())) continue;
+                try {
+                    builder.addAllowedApplication(app);
+                    allowed++;
+                } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+                    Log.w("VPN_SERVICE", "Allowed app not installed: " + app);
+                }
+            }
+            // None installed: an empty allowed list would mean every app.
+            if (allowed == 0) onlyAllowed = false;
+            Log.i("VPN_SERVICE", "Only allowed apps use the VPN: " + allowed);
+        }
+
         // Xray's Go sockets must use the underlying network rather than
         // entering our own VPN tunnel, which otherwise creates a routing loop.
         // This also excludes the host application's own traffic from the VPN.
-        if (excludeApps) {
+        if (excludeApps && !onlyAllowed) {
             try {
                 builder.addDisallowedApplication(getPackageName());
                 Log.i("VPN_SERVICE", "Excluded host package from VPN routes: " + getPackageName());
@@ -249,7 +269,7 @@ public class V2rayVPNService extends VpnService implements V2rayServicesListener
                 }
             }
         }
-        if (excludeApps && v2rayConfig.BLOCKED_APPS != null) {
+        if (excludeApps && !onlyAllowed && v2rayConfig.BLOCKED_APPS != null) {
             for (int i = 0; i < v2rayConfig.BLOCKED_APPS.size(); i++) {
                 try {
                     builder.addDisallowedApplication(v2rayConfig.BLOCKED_APPS.get(i));

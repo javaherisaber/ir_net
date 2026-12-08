@@ -73,14 +73,24 @@ public class V2rayController {
                                   final ArrayList<String> blocked_apps,
                                   final ArrayList<String> bypass_subnets,
                                   final AppConfigs.V2RAY_CONNECTION_MODES mode) {
+        StartV2ray(context, remark, config, blocked_apps, null, bypass_subnets, mode);
+    }
+
+    /** IRNet patch: [allowed_apps], when not empty, are the only apps in the VPN. */
+    public static void StartV2ray(final Context context, final String remark, final String config,
+                                  final ArrayList<String> blocked_apps,
+                                  final ArrayList<String> allowed_apps,
+                                  final ArrayList<String> bypass_subnets,
+                                  final AppConfigs.V2RAY_CONNECTION_MODES mode) {
         final com.github.blueboytm.flutter_v2ray.v2ray.utils.V2rayConfig parsed =
                 Utilities.parseV2rayJsonFile(remark, config, blocked_apps, bypass_subnets);
         if (parsed == null) {
             Log.e("V2RAY_SESSION", "Cannot start: invalid V2Ray configuration");
             return;
         }
+        parsed.ALLOWED_APPS = allowed_apps;
         String signature = mode + ":" + remark + ":" + parsed.V2RAY_FULL_JSON_CONFIG
-                + ":" + blocked_apps + ":" + bypass_subnets;
+                + ":" + blocked_apps + ":" + allowed_apps + ":" + bypass_subnets;
         V2rayConnectionCoordinator.start(context, parsed, mode, signature);
     }
 

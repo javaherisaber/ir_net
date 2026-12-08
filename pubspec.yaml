@@ -54,6 +54,9 @@ dependencies:
   # from disk everywhere (zxing2 decodes QR images in pure Dart).
   mobile_scanner: ^7.5.0
   zxing2: ^0.2.4
+  # VPN sharing (lib/v2ray/share): SRP-6a, so a 6-digit pairing code can't be
+  # guessed from a recorded exchange.
+  pointycastle: ^3.7.3
   file_selector: ^1.1.0
   # Connection shield: only whether Location Services are on (iOS, macOS).
   geolocator_platform_interface: ^4.4.1

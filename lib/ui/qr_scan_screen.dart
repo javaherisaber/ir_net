@@ -8,7 +8,10 @@ import 'theme.dart';
 
 /// Full-screen camera QR scanner (Android/iOS). Pops with the code's text.
 class QrScanScreen extends StatefulWidget {
-  const QrScanScreen({super.key});
+  const QrScanScreen({super.key, this.title = 'Scan a config QR code'});
+
+  /// What's being scanned, at the top.
+  final String title;
 
   @override
   State<QrScanScreen> createState() => _QrScanScreenState();
@@ -119,8 +122,13 @@ class _QrScanScreenState extends State<QrScanScreen> {
                     children: [
                       IconActionButton(icon: Icons.close, onPressed: () => Navigator.of(context).pop()),
                       const SizedBox(width: 12),
-                      Text('Scan a config QR code', style: AppText.ui(16, FontWeight.w700, AppColors.text)),
-                      const Spacer(),
+                      Expanded(
+                        child: Text(widget.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.ui(16, FontWeight.w700, AppColors.text)),
+                      ),
+                      const SizedBox(width: 12),
                       IconActionButton(icon: Icons.flash_on, onPressed: _controller.toggleTorch),
                     ],
                   ),

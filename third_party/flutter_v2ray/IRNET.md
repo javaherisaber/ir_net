@@ -42,6 +42,18 @@ example app, docs and Gradle wrapper are left out.
    `REVOKED`. IRNet reconnects a VPN that stopped by itself, never giving up,
    but not one the user turned off outside the app.
 
+4. **Only these apps** (`startV2Ray(allowedApps:)`, `V2rayConfig.ALLOWED_APPS`,
+   `V2rayVPNService.buildTun`): when the list isn't empty the VPN is built
+   with `addAllowedApplication` for those apps only, and no disallowed list
+   (Android refuses both at once; the host app isn't allowed, so it stays
+   out as before). Xray TUN mode ignores it: IRNet routes by app id there.
+
+5. **The local proxy's SOCKS port** (`Utilities.parseV2rayJsonFile`): the
+   first SOCKS inbound without a password is the one tun2socks connects to.
+   Upstream took the last SOCKS inbound, and IRNet's configs end with VPN
+   sharing's password-protected entry (lib/v2ray/share), which tun2socks
+   can't use.
+
 ## Updating
 
 When moving to a newer flutter_v2ray, copy its `lib/`, `android/` (minus

@@ -18,6 +18,8 @@ import 'v2ray/linux_tunnel_setup.dart';
 import 'v2ray/mac_tunnel_helper.dart';
 import 'v2ray/models.dart';
 import 'v2ray/routing_rules.dart';
+import 'v2ray/share/share_controller.dart';
+import 'v2ray/share/share_models.dart' show ShareInvite;
 import 'v2ray/share_link.dart';
 import 'v2ray/subscription.dart';
 import 'v2ray/v2ray_store.dart';
@@ -72,12 +74,27 @@ class V2rayBloc {
     KillSwitch? Function()? killSwitch,
     Future<void> Function()? waitForNetwork,
     http.Client Function()? httpClient,
+    ShareController? share,
   })  : _store = store ?? V2rayStore(),
         _httpClientOverride = httpClient,
         _engineOverride = engine,
         _subscriptionClient = subscriptionClient,
         _killSwitchFactory = killSwitch ?? KillSwitch.forPlatform,
-        _waitForNetwork = waitForNetwork ?? _defaultWaitForNetwork;
+        _waitForNetwork = waitForNetwork ?? _defaultWaitForNetwork,
+        _shareOverride = share;
+
+  final ShareController? _shareOverride;
+  ShareController? _share;
+
+  /// VPN sharing: this device's share and joining others' (lib/v2ray/share).
+  ShareController get share => _share ??= _shareOverride ??
+      ShareController(
+        store: _store,
+        vpnConnected: () => value.connection.isConnected,
+        reconnectVpn: _reconnectIfConnected,
+        useDefaultHost: value.unsupportedReason == null,
+      );
+  bool _sharedVpnConnected = false;
 
   final V2rayStore _store;
   final VpnEngine? _engineOverride;
@@ -190,12 +207,21 @@ class V2rayBloc {
     _cutState = await _store.loadNetworkCut();
     if (_cutState != null) _emit(value.copyWith(networkCut: true));
     _engineEvents = engine.events.listen(_onEngineEvent);
+    // The share core follows the VPN: into it while it's up (desktop
+    // switches here; Android's share service follows the VPN itself).
+    _state.listen((s) {
+      final connected = s.connection.isConnected;
+      if (connected == _sharedVpnConnected) return;
+      _sharedVpnConnected = connected;
+      unawaited(share.onVpnChanged());
+    });
     try {
       await engine.recover();
     } catch (e) {
       debugPrint('V2Ray: recovery failed: $e');
     }
     if (!kIsWeb && Platform.isAndroid) unawaited(_removePluginGeoCopies());
+    unawaited(share.load().catchError((Object e) => debugPrint('V2Ray: share load failed: $e')));
     final iranUpdated = await _store.loadIranRulesUpdated();
     if (iranUpdated != null) _emit(value.copyWith(iranRules: IranRulesStatus(updatedAt: iranUpdated)));
     // The VPN isn't connected at launch: the kill switch keeps the network off.
@@ -240,6 +266,10 @@ class V2rayBloc {
       } catch (_) {}
       _emit(value.copyWith(connection: V2rayConnection.idle));
     }
+    // Quitting stops sharing too.
+    try {
+      await _share?.host?.stop();
+    } catch (_) {}
     // Quitting leaves no VPN running, so the kill switch turns the network off.
     await _enforceKillSwitch();
     await _engineEvents?.cancel();
@@ -936,14 +966,19 @@ class V2rayBloc {
           }
           final s = value.settings;
           _stoppedWhileConnecting = null;
+          final apps = s.appLists;
+          // A shared VPN's sharing device may have a new address by now.
+          final targets = [for (final p in profiles) p.share == null ? p : await share.resolve(p)];
           final session = await engine.connect(
-            profiles,
+            targets,
             ConnectOptions(
               mode: mode,
               bypassLan: s.bypassLan,
               rules: compiledRules,
               fragment: s.fragment ? s.fragmentOptions : null,
-              bypassApps: s.bypassApps,
+              bypassApps: apps.skip,
+              onlyApps: apps.only,
+              shareEntry: share.entry,
             ),
           );
           final stopped = _stoppedWhileConnecting;
@@ -1173,7 +1208,35 @@ class V2rayBloc {
       _updateSettings(value.settings.copyWith(fragmentOptions: options), reconnect: value.settings.fragment);
 
   Future<void> setBypassApps(List<String> apps) =>
-      _updateSettings(value.settings.copyWith(bypassApps: apps), reconnect: true);
+      _updateSettings(value.settings.copyWith(bypassApps: apps), reconnect: !value.settings.appsOnly);
+
+  /// "Only these apps use the VPN" instead of "these apps skip it".
+  Future<void> setAppsOnly(bool on) => _updateSettings(value.settings.copyWith(appsOnly: on), reconnect: true);
+
+  Future<void> setOnlyApps(List<String> apps) =>
+      _updateSettings(value.settings.copyWith(onlyApps: apps), reconnect: value.settings.appsOnly);
+
+  // ───────────────────────────── VPN sharing (joining) ─────────────────────────────
+
+  /// Pairs with the device showing [code] (on this hotspot or Wi-Fi, or at
+  /// [address]), or with the one whose QR code was scanned ([invite]), adds
+  /// its shared VPN as a config and connects to it: a VPN that's on with
+  /// another config switches over. Returns the config once it's added,
+  /// while the connect goes on ([state] shows it). Throws PairingException
+  /// with a message for the user.
+  Future<V2rayProfile> joinShare(String code, {String? address, ShareInvite? invite}) async {
+    final link = await share.pair(code, address: address, invite: invite);
+    final parsed = ShareLinkParser.parse(link);
+    final existing = value.profiles.where((p) => p.share?.hostId == parsed.share?.hostId).map((p) => p.id).toSet();
+    // A device that pairs again with the same share replaces its old config.
+    if (existing.isNotEmpty) {
+      _emit(value.copyWith(profiles: value.profiles.where((p) => !existing.contains(p.id)).toList()));
+    }
+    await importText(link);
+    final added = value.profileById(parsed.id) ?? parsed;
+    unawaited(connect(added.id));
+    return added;
+  }
 
   Future<void> setConnectOnLaunch(bool on) => _updateSettings(value.settings.copyWith(connectOnLaunch: on));
 

@@ -14,8 +14,9 @@ import com.github.blueboytm.flutter_v2ray.v2ray.V2rayController
 object AppExit {
     private const val TAG = "IRNetExit"
 
-    /** flutter_v2ray runs the VPN in this separate process. */
+    /** flutter_v2ray runs the VPN in this separate process, and VPN sharing in the other. */
     private const val VPN_PROCESS_SUFFIX = ":RunSoLibV2RayDaemon"
+    private const val SHARE_PROCESS_SUFFIX = ":share"
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -55,6 +56,11 @@ object AppExit {
         } catch (t: Throwable) {
             Log.w(TAG, "Couldn't stop the VPN", t)
         }
+        try {
+            VpnShareService.stop(app)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Couldn't stop VPN sharing", t)
+        }
         IpMonitor.stop()
         IpNotificationManager(app).cancel()
         app.stopService(Intent(app, IpForegroundService::class.java))
@@ -63,7 +69,10 @@ object AppExit {
         val kill = Runnable {
             val am = app.getSystemService(ActivityManager::class.java)
             am?.runningAppProcesses
-                ?.filter { it.pid != Process.myPid() && it.processName.endsWith(VPN_PROCESS_SUFFIX) }
+                ?.filter {
+                    it.pid != Process.myPid() &&
+                        (it.processName.endsWith(VPN_PROCESS_SUFFIX) || it.processName.endsWith(SHARE_PROCESS_SUFFIX))
+                }
                 ?.forEach { Process.killProcess(it.pid) }
             Process.killProcess(Process.myPid())
         }
