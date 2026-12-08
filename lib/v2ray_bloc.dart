@@ -123,11 +123,13 @@ class V2rayBloc {
 
   /// The reconnect in progress (see [V2rayConnection.reconnecting]): core
   /// restarts so far, failed checks since the last one, whether the user was
-  /// told (so they hear when it's back), and whether an attempt is running.
+  /// told (so they hear when it's back), whether an attempt is running, and
+  /// whether another was asked for meanwhile.
   int _restarts = 0;
   int _silentChecks = 0;
   bool _reconnectAnnounced = false;
   bool _retryRunning = false;
+  bool _retryAgain = false;
 
   /// The core stopped while [_connect] was still bringing it up.
   String? _stoppedWhileConnecting;
@@ -435,8 +437,15 @@ class V2rayBloc {
   /// One reconnect attempt: starts the core if it's down, then checks that
   /// the VPN answers; schedules the next one if not.
   Future<void> _retry() async {
-    if (_retryRunning) return;
+    if (_retryRunning) {
+      // Asked again mid-attempt: the core stopped while this attempt's
+      // check waited, say (a stopped core answers nothing until the check
+      // times out). Go again once this attempt is over.
+      _retryAgain = true;
+      return;
+    }
     _retryRunning = true;
+    _retryAgain = false;
     try {
       var c = value.connection;
       if (!c.reconnecting || c.isBusy) return;
@@ -462,11 +471,15 @@ class V2rayBloc {
         return;
       }
       c = value.connection;
-      // The user took over, or the core stopped meanwhile (which restarts it).
+      // The user took over, or the core stopped meanwhile (see below).
       if (!c.reconnecting || !c.isConnected) return;
       _scheduleRetry(reconnectDelay(_silentChecks++));
     } finally {
       _retryRunning = false;
+      if (_retryAgain) {
+        _retryAgain = false;
+        if (!(_reconnectTimer?.isActive ?? false)) _scheduleRetry(Duration.zero);
+      }
     }
   }
 
@@ -488,6 +501,7 @@ class V2rayBloc {
     _restarts = 0;
     _silentChecks = 0;
     _reconnectAnnounced = false;
+    _retryAgain = false;
   }
 
   // ───────────────────────────── stop on sleep ─────────────────────────────

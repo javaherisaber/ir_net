@@ -51,6 +51,8 @@ class XrayTester(private val context: Context) : MethodChannel.MethodCallHandler
                 result.success(CloneSupport.appIds(context, packages))
             }
             "physicalInterface" -> result.success(CloneSupport.physicalInterface(context))
+            // Whether the VPN's own process is still there (VpnProcess.kt).
+            "vpnProcess" -> result.success(VpnProcess.state(context, call.argument<Number>("since")?.toLong()))
             // Apps for split tunnelling: everything with a launcher icon.
             "listApps" -> executor.execute {
                 val pm = context.packageManager

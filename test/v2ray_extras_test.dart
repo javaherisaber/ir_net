@@ -396,6 +396,38 @@ PersistentKeepalive = 25
       expect(notes.first.body, 'Reconnecting to T…');
     });
 
+    test('a core that stops while a reconnect check waits is started again once the check ends', () async {
+      fastRetries();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+      engine.probeResult = () => false;
+      await bloc.checkHealth();
+      await bloc.checkHealth();
+      expect(bloc.value.connection.reconnecting, isTrue);
+      expect(bloc.value.connection.isConnected, isTrue);
+
+      // The next check hangs: Android killed the VPN's process, which
+      // answers nothing until the check times out.
+      final check = Completer<bool>();
+      engine.probeResult = () => check.future;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      final probes = engine.probes;
+      engine.events$.add(const EngineStopped('The VPN\'s process was killed'));
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(engine.connects, hasLength(1), reason: 'the check still waits');
+      expect(bloc.value.connection.error, 'The VPN\'s process was killed');
+
+      engine.probeResult = () => true;
+      check.complete(false);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(engine.connects, hasLength(2), reason: 'started again, not left waiting for a check that never comes');
+      expect(engine.probes, greaterThan(probes));
+      final c = bloc.value.connection;
+      expect(c.isConnected, isTrue);
+      expect(c.reconnecting, isFalse);
+      expect(notes.map((n) => n.title), ['VPN not responding', 'VPN reconnected']);
+    });
+
     test('a VPN that won\'t start again is retried with backoff until it does', () async {
       fastRetries();
       await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');

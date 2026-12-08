@@ -59,3 +59,10 @@ example app, docs and Gradle wrapper are left out.
 When moving to a newer flutter_v2ray, copy its `lib/`, `android/` (minus
 `gradlew*` and `gradle/`), `pubspec.yaml`, `CHANGELOG.md` and `LICENSE` here,
 then re-apply the patches above (search for "IRNet patch").
+
+Also check what the app relies on without a patch. A killed VPN process
+reports nothing, so the app's watchdog (`VpnProcess.kt`, `AndroidVpnEngine`)
+looks for it by its process name `:RunSoLibV2RayDaemon`. The watchdog also
+relies on the process not killing itself after a stop: it tells a kill from
+a stop by the process's importance when it ended (a foreground service when
+killed, cached when it had stopped first).

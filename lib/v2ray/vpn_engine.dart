@@ -695,6 +695,8 @@ class AndroidVpnEngine implements VpnEngine {
   void _onStatus(V2RayStatus status, {bool revoked = false}) {
     final connected = status.state == 'CONNECTED';
     if (connected) {
+      _reports++;
+      _watchSilence();
       final waiting = _waitingForConnect;
       if (waiting != null && !waiting.isCompleted) waiting.complete(true);
       if (!_running && waiting == null) unawaited(_resume());
@@ -705,11 +707,68 @@ class AndroidVpnEngine implements VpnEngine {
         downloaded: status.download,
       ));
     } else if (status.state == 'DISCONNECTED' && _running && _waitingForConnect == null) {
+      _silence?.cancel();
       _running = false;
       unawaited(store.saveRecovery(null));
       _events.add(revoked ? const EngineStopped.revoked() : const EngineStopped());
     }
   }
+
+  /// How long the VPN service may stay silent before IRNet looks for its
+  /// process: it reports about every second while it runs.
+  @visibleForTesting
+  static Duration statusSilence = const Duration(seconds: 6);
+  Timer? _silence;
+
+  /// Status reports so far, to notice one that comes in during a check.
+  int _reports = 0;
+
+  /// When this connection started, so Android's record of an older VPN
+  /// process's end isn't taken for this one's (VpnProcess.kt).
+  DateTime? _since;
+
+  /// Android can kill the VPN's own process (low memory), or the core in it
+  /// can crash, and then it says nothing at all, not even that it stopped:
+  /// after [statusSilence] without a report, IRNet asks Android whether the
+  /// process is still there, and reports the VPN stopped if not (so the
+  /// app starts it again). Silence alone proves nothing: Android holds back
+  /// broadcasts to an app in the background while the VPN runs on.
+  void _watchSilence() {
+    _silence?.cancel();
+    _silence = Timer(statusSilence, () => unawaited(_checkSilence()));
+  }
+
+  Future<void> _checkSilence() async {
+    if (!_running || _waitingForConnect != null) return;
+    final reports = _reports;
+    Map<String, Object?>? process;
+    try {
+      process = await _native.invokeMapMethod<String, Object?>(
+          'vpnProcess', {'since': _since?.millisecondsSinceEpoch});
+    } catch (_) {
+      process = null;
+    }
+    // It reported meanwhile (which watches again), or IRNet stopped it.
+    if (!_running || _waitingForConnect != null || _reports != reports) return;
+    if (process?['state'] != 'killed') {
+      // Running, or it stopped the VPN itself first, and its own report of
+      // why (another VPN app took over, say) is still on its way.
+      _watchSilence();
+      return;
+    }
+    _running = false;
+    unawaited(store.saveRecovery(null));
+    _events.add(EngineStopped(killedReason(process?['reason'] as String?)));
+  }
+
+  /// Why the VPN's process ended, as Android tells it (VpnProcess.kt).
+  @visibleForTesting
+  static String killedReason(String? reason) => switch (reason) {
+        'memory' => 'Android closed the VPN to free memory',
+        'crash' => 'The VPN core crashed',
+        'anr' => 'The VPN core stopped responding',
+        _ => 'The VPN\'s process was killed',
+      };
 
   /// The VPN service outlives the UI; pick it back up after a restart.
   Future<void> _resume() async {
@@ -719,6 +778,7 @@ class AndroidVpnEngine implements VpnEngine {
     if (id == null || proxy == null || _running) return;
     final udp = record?['udpProxy'] as String?;
     _running = true;
+    _since = DateTime.now();
     _events.add(EngineResumed(
         id, EngineSession(httpProxy: proxy, udpProxy: udp == null || udp.isEmpty ? null : udp, systemProxy: true)));
   }
@@ -840,6 +900,7 @@ class AndroidVpnEngine implements VpnEngine {
     final routes = excluded.isEmpty ? null : XrayConfigBuilder.ipv4RoutesExcluding(excluded);
 
     final waiting = _waitingForConnect = Completer<bool>();
+    _since = DateTime.now();
     try {
       await plugin.startV2Ray(
         remark: profiles.length > 1 ? 'Auto (${profiles.length} servers)' : profile.name,
@@ -860,6 +921,7 @@ class AndroidVpnEngine implements VpnEngine {
       _waitingForConnect = null;
     }
     _running = true;
+    _watchSilence();
     _xrayTun = xrayTun;
     final httpProxy = 'irnet:$pass@127.0.0.1:$http';
     // The apps' UDP reaches Xray's SOCKS inbound through tun2socks; IRNet's
@@ -893,6 +955,7 @@ class AndroidVpnEngine implements VpnEngine {
   @override
   Future<void> disconnect() async {
     _running = false;
+    _silence?.cancel();
     await store.saveRecovery(null);
     if (_plugin != null) await _plugin!.stopV2Ray();
   }

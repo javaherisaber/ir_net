@@ -20,8 +20,9 @@ class FakeEngine implements VpnEngine {
   /// Every [connect] call, failed ones included.
   int attempts = 0;
 
-  /// What [probe] answers; a function so tests can count calls.
-  bool Function() probeResult = () => true;
+  /// What [probe] answers; a function so tests can count calls, or hold an
+  /// answer back (a stopped core answers nothing until a timeout).
+  FutureOr<bool> Function() probeResult = () => true;
   int probes = 0;
 
   @override

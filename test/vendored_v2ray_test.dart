@@ -59,4 +59,21 @@ void main() {
         contains('"revoked" to intent.getBooleanExtra("REVOKED", false)'));
   });
 
+  test('a killed VPN process is found by its name, and only a kill ends it while it runs', () {
+    // VpnProcess.kt looks for the process by name, and takes a process that
+    // ended while still a foreground service for a killed one.
+    final manifest = File('third_party/flutter_v2ray/android/src/main/AndroidManifest.xml').readAsStringSync();
+    expect('android:process=":RunSoLibV2RayDaemon"'.allMatches(manifest), hasLength(2));
+    expect(File('android/app/src/main/kotlin/com/buildtoapp/ir_net/VpnProcess.kt').readAsStringSync(),
+        contains('SUFFIX = ":RunSoLibV2RayDaemon"'));
+    final sources = Directory('third_party/flutter_v2ray/android/src/main/java')
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.java'))
+        .map((f) => f.readAsStringSync());
+    for (final source in sources) {
+      expect(source, isNot(contains('killProcess(')));
+      expect(source, isNot(contains('System.exit(')));
+    }
+  });
 }
