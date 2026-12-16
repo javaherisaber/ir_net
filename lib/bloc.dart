@@ -468,7 +468,9 @@ class AppBloc with AppSystemTray {
       _isPingingGoogle = false;
       _checkNetworkConnectivity();
       return;
-    } on SocketException catch (ex) {
+    } on Exception catch (ex) {
+      // A TLS handshake a VPN change cut off counts too (HandshakeException
+      // isn't a SocketException).
       _checkNetworkRefuseException(ex);
     }
     _isPingingGoogle = false;
