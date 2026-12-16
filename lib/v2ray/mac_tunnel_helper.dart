@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import 'elevated_core.dart';
+import 'xray_config.dart' show TunnelSlot;
 import 'xray_runner.dart';
 
 /// Password-free Tunnel mode on macOS.
@@ -35,6 +36,11 @@ class MacTunnelHelper {
 
   /// Where the helper keeps the core's log and pids (tests point elsewhere).
   final String statePath;
+
+  /// Each slot has its own, so a new tunnel can come up while the one it
+  /// replaces still runs.
+  String _slotPath(TunnelSlot slot) => slot == TunnelSlot.first ? statePath : '$statePath.2';
+  static List<String> _slotArgs(TunnelSlot slot) => [if (slot == TunnelSlot.second) '--second'];
 
   final Future<ProcessResult> Function(String, List<String>) _run;
   final Future<Process> Function(String, List<String>) _start;
@@ -111,7 +117,8 @@ class MacTunnelHelper {
   /// Removes the helper and its sudoers rule: one password prompt.
   Future<void> uninstall() async {
     await _asAdmin(
-      '[ -x $helperPath ] && $helperPath stop >/dev/null 2>&1; rm -f $sudoersPath; rm -rf $dir $stateDir',
+      '[ -x $helperPath ] && { $helperPath stop; $helperPath stop --second; } >/dev/null 2>&1; rm -f $sudoersPath; '
+          'rm -rf $dir $stateDir $stateDir.2 $stateDir.dns',
       'IRNet needs your password to remove its Tunnel mode helper.',
     );
   }
@@ -135,8 +142,10 @@ class MacTunnelHelper {
     required String assetDir,
     required List<String> dnsServices,
     int? parentPid,
+    TunnelSlot slot = TunnelSlot.first,
   }) async {
-    final process = await _start(_sudo, ['-n', helperPath, 'start', '${parentPid ?? pid}', assetDir, ...dnsServices]);
+    final process = await _start(_sudo,
+        ['-n', helperPath, 'start', ..._slotArgs(slot), '${parentPid ?? pid}', assetDir, ...dnsServices]);
     final out = process.stdout.transform(utf8.decoder).join();
     final err = process.stderr.transform(utf8.decoder).join();
     process.stdin.write(config);
@@ -146,11 +155,11 @@ class MacTunnelHelper {
       final message = (await err).trim();
       throw XrayStartException(message.isEmpty ? 'The tunnel helper failed (exit code $code)' : message);
     }
-    return ControlDirInstance(Directory(statePath), pidFile: 'xray.pid', onStop: stopCore);
+    return ControlDirInstance(Directory(_slotPath(slot)), pidFile: 'xray.pid', onStop: () => stopCore(slot));
   }
 
-  Future<void> stopCore() async {
-    await _run(_sudo, ['-n', helperPath, 'stop']);
+  Future<void> stopCore([TunnelSlot slot = TunnelSlot.first]) async {
+    await _run(_sudo, ['-n', helperPath, 'stop', ..._slotArgs(slot)]);
   }
 
   /// A networksetup command through the helper (callers check
@@ -188,6 +197,7 @@ printf '%s\\n' ${_shellQuote(version)} > "\$T/VERSION"
 printf '# IRNet: lets %s start and stop the VPN tunnel without a password.\\n# Remove it from IRNet (VPN, Settings) or with: sudo rm $sudoersPath\\n%s ALL=(root) NOPASSWD: %s\\n' ${_shellQuote(user)} ${_shellQuote(user)} "\$D/irnet-helper" > "\$T/sudoers"
 /usr/sbin/visudo -cf "\$T/sudoers" >/dev/null
 [ -x "\$D/irnet-helper" ] && "\$D/irnet-helper" stop >/dev/null 2>&1 || true
+[ -x "\$D/irnet-helper" ] && "\$D/irnet-helper" stop --second >/dev/null 2>&1 || true
 install -o root -g wheel -m 755 "\$T/irnet-helper" "\$D/irnet-helper"
 install -o root -g wheel -m 644 "\$T/validate.js" "\$D/validate.js"
 install -o root -g wheel -m 755 ${_shellQuote(xrayPath)} "\$D/xray"
@@ -202,9 +212,11 @@ rm -rf "\$T"
   static const helperScript = r'''#!/bin/sh
 # IRNet's Tunnel mode helper. Installed by IRNet; runs as root through sudo.
 #   irnet-helper ping
-#   irnet-helper start <irnet-pid> <geo-asset-dir> [<network service>...]  (config on stdin)
-#   irnet-helper stop
+#   irnet-helper start [--second] <irnet-pid> <geo-asset-dir> [<network service>...]  (config on stdin)
+#   irnet-helper stop [--second]
 #   irnet-helper net <networksetup subcommand> <args...>
+# --second: the second of two slots. A tunnel is replaced by starting the new
+# one in the other slot and then stopping the old one, so there's always one.
 set -u
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
@@ -219,6 +231,10 @@ if [ "$(id -u)" != 0 ] && [ -n "${IRNET_HELPER_TEST_ROOT:-}" ]; then
   NETWORKSETUP="$HELPER_DIR/networksetup"
   TEST=1
 fi
+# The services' own DNS servers, put back once no slot's core runs any more.
+DNS_SAVED="$STATE.dns"
+OTHER="$STATE.2"
+second_slot() { OTHER="$STATE"; STATE="$STATE.2"; }
 DNS_SERVERS="1.1.1.1 8.8.8.8"
 TAB="$(printf '\t')"
 
@@ -231,13 +247,22 @@ flush_dns() {
   return 0
 }
 
+other_runs() {
+  [ -f "$OTHER/supervisor.pid" ] && [ ! -f "$OTHER/down" ] && kill -0 "$(cat "$OTHER/supervisor.pid")" 2>/dev/null
+}
+
 restore_dns() {
-  [ -f "$STATE/dns.saved" ] || return 0
+  # Said before looking at the other slot: when both stop at once, the later
+  # of them sees the other down and puts DNS back.
+  [ -d "$STATE" ] && : > "$STATE/down"
+  other_runs && return 0
+  # Renamed first, so it's put back once.
+  mv "$DNS_SAVED" "$DNS_SAVED.restoring" 2>/dev/null || return 0
   while IFS="$TAB" read -r svc servers; do
     [ -n "$svc" ] || continue
     "$NETWORKSETUP" -setdnsservers "$svc" $servers
-  done < "$STATE/dns.saved"
-  rm -f "$STATE/dns.saved"
+  done < "$DNS_SAVED.restoring"
+  rm -f "$DNS_SAVED.restoring"
   flush_dns
 }
 
@@ -285,13 +310,17 @@ start() {
   PARENT="$1"; ASSETS="$2"; shift 2
   case "$PARENT" in ''|*[!0-9]*) die "bad pid";; esac
   stop_core
+  # Left by a core that never got to put it back.
+  restore_dns
   rm -rf "$STATE"
   mkdir -p "$STATE"
   chmod 755 "$STATE"
+  # From here on the other slot leaves DNS alone when it stops.
+  echo $$ > "$STATE/supervisor.pid"
   umask 077
   head -c 1000000 > "$STATE/config.json"
   res="$(/usr/bin/osascript -l JavaScript "$HELPER_DIR/validate.js" "$STATE/config.json" 2>&1)"
-  [ "$res" = ok ] || { rm -f "$STATE/config.json"; die "IRNet's helper refused the config: $res"; }
+  [ "$res" = ok ] || { rm -f "$STATE/config.json" "$STATE/supervisor.pid"; die "IRNet's helper refused the config: $res"; }
   mkdir -p "$STATE/assets"
   if [ -d "$ASSETS" ]; then
     find "$ASSETS" -maxdepth 1 -type f -name '*.dat' -exec cp {} "$STATE/assets/" \;
@@ -302,14 +331,18 @@ start() {
   chmod 644 "$STATE/xray.log"
   for svc in "$@"; do
     case "$svc" in ''|*"$TAB"*) continue;; esac
-    cur="$("$NETWORKSETUP" -getdnsservers "$svc" | tr '\n' ' ')"
-    case "$cur" in *" any "*|*"aren't"*) cur=Empty;; esac
-    printf '%s\t%s\n' "$svc" "$cur" >> "$STATE/dns.saved"
+    # With the other slot running it's saved already, and points into the
+    # tunnel now.
+    if ! cut -f1 "$DNS_SAVED" 2>/dev/null | grep -Fxq -- "$svc"; then
+      cur="$("$NETWORKSETUP" -getdnsservers "$svc" | tr '\n' ' ')"
+      case "$cur" in *" any "*|*"aren't"*) cur=Empty;; esac
+      printf '%s\t%s\n' "$svc" "$cur" >> "$DNS_SAVED"
+    fi
     "$NETWORKSETUP" -setdnsservers "$svc" $DNS_SERVERS
   done
-  [ -f "$STATE/dns.saved" ] && chmod 600 "$STATE/dns.saved"
+  [ -f "$DNS_SAVED" ] && chmod 600 "$DNS_SAVED"
   flush_dns
-  nohup /bin/sh "$0" supervise "$PARENT" > /dev/null 2>&1 < /dev/null &
+  nohup /bin/sh "$0" supervise $SLOT "$PARENT" > /dev/null 2>&1 < /dev/null &
   echo $! > "$STATE/supervisor.pid"
   echo started
 }
@@ -326,6 +359,12 @@ net() {
 
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
+SLOT=
+if [ "$cmd" != net ] && [ "${1:-}" = --second ]; then
+  SLOT=--second
+  second_slot
+  shift
+fi
 case "$cmd" in
   ping) echo ok ;;
   start) start "$@" ;;

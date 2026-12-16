@@ -487,9 +487,11 @@ class V2raySettings {
   /// [bypassApps]).
   final List<String> onlyApps;
 
-  /// The per-app lists in effect: (skip, only), one of them empty.
+  /// The per-app lists in effect: (skip, only), one of them empty. "Only
+  /// these apps" without any chosen is every app, the ones that skip the VPN
+  /// in the other mode included.
   ({List<String> skip, List<String> only}) get appLists =>
-      appsOnly && onlyApps.isNotEmpty ? (skip: const [], only: onlyApps) : (skip: bypassApps, only: const []);
+      appsOnly ? (skip: const [], only: onlyApps) : (skip: bypassApps, only: const []);
 
   /// Connect when IRNet starts (with launch at startup: at login).
   final bool connectOnLaunch;
@@ -596,6 +598,7 @@ class V2rayConnection {
     this.httpProxy,
     this.udpProxy,
     this.socksProxy,
+    this.sharePort,
     this.systemProxy = false,
     this.note,
     this.uploadSpeed,
@@ -605,9 +608,20 @@ class V2rayConnection {
     this.mode,
     this.activeProfileId,
     this.reconnecting = false,
+    this.changingTo,
+    this.changeError,
   });
 
   final ConnectionPhase phase;
+
+  /// The VPN stays on while it changes to this config (or its group's Auto
+  /// entry), or to new settings, its own id then. Until that's done the rest
+  /// describes the connection as it still is.
+  final String? changingTo;
+  bool get changing => changingTo != null;
+
+  /// Why the last change didn't go through, so the VPN runs on as before it.
+  final String? changeError;
 
   /// IRNet is bringing the VPN back by itself, until it answers again or
   /// the user connects or disconnects. Meanwhile it counts as on: the
@@ -636,6 +650,9 @@ class V2rayConnection {
   /// The local SOCKS5 proxy other apps can use (see EngineSession.socksProxy).
   final String? socksProxy;
 
+  /// Where the share entry listens now (see EngineSession.sharePort).
+  final int? sharePort;
+
   /// Whether the OS-wide proxy points at the core (desktop).
   final bool systemProxy;
 
@@ -658,65 +675,56 @@ class V2rayConnection {
 
   /// This connection while IRNet brings it back ([reconnecting] on), with
   /// [error] as the latest reason, or off again.
-  V2rayConnection withReconnecting(bool on, {String? error}) => V2rayConnection(
-        phase: phase,
-        profileId: profileId,
-        profileName: profileName,
-        since: since,
-        error: error,
-        httpProxy: httpProxy,
-        udpProxy: udpProxy,
-        socksProxy: socksProxy,
-        systemProxy: systemProxy,
-        note: note,
-        uploadSpeed: uploadSpeed,
-        downloadSpeed: downloadSpeed,
-        uploaded: uploaded,
-        downloaded: downloaded,
-        mode: mode,
-        activeProfileId: activeProfileId,
-        reconnecting: on,
+  V2rayConnection withReconnecting(bool on, {String? error}) => _copy(error: () => error, reconnecting: on);
+
+  V2rayConnection withActive(String? id) => _copy(activeProfileId: () => id);
+
+  V2rayConnection withTraffic({int? uploadSpeed, int? downloadSpeed, int? uploaded, int? downloaded}) => _copy(
+        uploadSpeed: () => uploadSpeed,
+        downloadSpeed: () => downloadSpeed,
+        uploaded: () => uploaded,
+        downloaded: () => downloaded,
       );
 
-  V2rayConnection withActive(String? id) => V2rayConnection(
-        phase: phase,
-        profileId: profileId,
-        profileName: profileName,
-        since: since,
-        error: error,
-        httpProxy: httpProxy,
-        udpProxy: udpProxy,
-        socksProxy: socksProxy,
-        systemProxy: systemProxy,
-        note: note,
-        uploadSpeed: uploadSpeed,
-        downloadSpeed: downloadSpeed,
-        uploaded: uploaded,
-        downloaded: downloaded,
-        mode: mode,
-        activeProfileId: id,
-        reconnecting: reconnecting,
-      );
+  /// This connection while it changes to [profileId] or to new settings.
+  V2rayConnection withChange(String profileId) =>
+      _copy(error: () => null, reconnecting: false, changingTo: () => profileId, changeError: () => null);
 
-  V2rayConnection withTraffic({int? uploadSpeed, int? downloadSpeed, int? uploaded, int? downloaded}) =>
+  /// This connection going on as it was: the change didn't work out.
+  V2rayConnection withChangeFailed(String error) => _copy(changingTo: () => null, changeError: () => error);
+
+  V2rayConnection _copy({
+    String? Function()? error,
+    bool? reconnecting,
+    String? Function()? activeProfileId,
+    int? Function()? uploadSpeed,
+    int? Function()? downloadSpeed,
+    int? Function()? uploaded,
+    int? Function()? downloaded,
+    String? Function()? changingTo,
+    String? Function()? changeError,
+  }) =>
       V2rayConnection(
         phase: phase,
         profileId: profileId,
         profileName: profileName,
         since: since,
-        error: error,
+        error: error != null ? error() : this.error,
         httpProxy: httpProxy,
         udpProxy: udpProxy,
         socksProxy: socksProxy,
+        sharePort: sharePort,
         systemProxy: systemProxy,
         note: note,
-        uploadSpeed: uploadSpeed,
-        downloadSpeed: downloadSpeed,
-        uploaded: uploaded,
-        downloaded: downloaded,
+        uploadSpeed: uploadSpeed != null ? uploadSpeed() : this.uploadSpeed,
+        downloadSpeed: downloadSpeed != null ? downloadSpeed() : this.downloadSpeed,
+        uploaded: uploaded != null ? uploaded() : this.uploaded,
+        downloaded: downloaded != null ? downloaded() : this.downloaded,
         mode: mode,
-        activeProfileId: activeProfileId,
-        reconnecting: reconnecting,
+        activeProfileId: activeProfileId != null ? activeProfileId() : this.activeProfileId,
+        reconnecting: reconnecting ?? this.reconnecting,
+        changingTo: changingTo != null ? changingTo() : this.changingTo,
+        changeError: changeError != null ? changeError() : this.changeError,
       );
 }
 

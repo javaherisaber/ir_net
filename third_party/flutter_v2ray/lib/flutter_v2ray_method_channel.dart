@@ -78,6 +78,8 @@ class MethodChannelFlutterV2ray extends FlutterV2rayPlatform {
     List<String>? allowedApps,
     List<String>? bypassSubnets,
     bool proxyOnly = false,
+    String? session,
+    bool replace = false,
   }) async {
     await methodChannel.invokeMethod('startV2Ray', {
       "remark": remark,
@@ -86,6 +88,8 @@ class MethodChannelFlutterV2ray extends FlutterV2rayPlatform {
       "allowed_apps": allowedApps,
       "bypass_subnets": bypassSubnets,
       "proxy_only": proxyOnly,
+      "session": session,
+      "replace": replace,
       "notificationDisconnectButtonName": notificationDisconnectButtonName,
     });
   }

@@ -586,6 +586,7 @@ class VpnHeroCard extends StatelessWidget {
     final auto = target.groupId != null;
     final (word, color) = switch (c.phase) {
       _ when c.reconnecting => ('Reconnecting…', AppColors.warn),
+      _ when c.changing => (c.changingTo == c.profileId ? 'Applying changes…' : 'Switching…', AppColors.warn),
       ConnectionPhase.connected => ('Connected', AppColors.good),
       ConnectionPhase.connecting => ('Connecting…', AppColors.warn),
       ConnectionPhase.disconnecting => ('Disconnecting…', AppColors.warn),
@@ -684,6 +685,10 @@ class VpnHeroCard extends StatelessWidget {
           if (c.note != null) ...[
             const SizedBox(height: 12),
             _Note(c.note!, color: AppColors.warn),
+          ],
+          if (c.changeError != null) ...[
+            const SizedBox(height: 12),
+            _Note(c.changeError!, color: AppColors.warn),
           ],
           if (c.reconnecting) ...[
             const SizedBox(height: 12),
@@ -1544,10 +1549,11 @@ class _VpnRoutingViewState extends State<VpnRoutingView> {
     final compiled = await bloc.v2ray.setRules(_rules.text);
     if (!mounted) return;
     setState(() => _saving = false);
+    final c = bloc.v2ray.value.connection;
     _toast(
       context,
       compiled.issues.isEmpty
-          ? 'Rules saved${widget.state.connection.isConnected ? ' and applied' : ''}'
+          ? 'Rules saved${c.isConnected ? (c.changeError == null ? ' and applied' : ', but not in use yet') : ''}'
           : 'Saved · ${compiled.issues.length} rule${compiled.issues.length == 1 ? '' : 's'} skipped',
     );
   }
@@ -1776,7 +1782,7 @@ class _ConnectionCard extends StatelessWidget {
         children: [
           _sectionTitle(
             'Connection mode',
-            subtitle: state.connection.isConnected ? 'Changing it reconnects.' : null,
+            subtitle: state.connection.isConnected ? 'Changing it switches the VPN over.' : null,
           ),
           const SizedBox(height: 12),
           IntrinsicHeight(
@@ -2195,11 +2201,12 @@ class VpnSummaryCard extends StatelessWidget {
         final sub = s.subscriptionById(target.groupId ?? profile?.subscriptionId);
         final delay = profile == null ? null : s.delays[profile.id];
         final cut = s.networkCut && !c.isConnected && !c.isBusy;
-        final live = c.isConnected && !c.reconnecting;
+        final live = c.isConnected && !c.reconnecting && !c.changing;
         final (word, color, soft, icon) = cut
             ? ('Network off', AppColors.bad, AppColors.badSoft, Icons.block)
             : switch (c.phase) {
                 _ when c.reconnecting => ('Reconnecting', AppColors.warn, AppColors.warnSoft, Icons.sync_rounded),
+                _ when c.changing => ('Changing', AppColors.warn, AppColors.warnSoft, Icons.sync_rounded),
                 ConnectionPhase.connected => ('Connected', AppColors.good, AppColors.goodSoft, Icons.lock_rounded),
                 ConnectionPhase.connecting => ('Connecting', AppColors.warn, AppColors.warnSoft, Icons.sync_rounded),
                 ConnectionPhase.disconnecting => ('Disconnecting', AppColors.warn, AppColors.warnSoft, Icons.sync_rounded),
@@ -2228,8 +2235,8 @@ class VpnSummaryCard extends StatelessWidget {
         }
 
         final canToggle = s.unsupportedReason == null && (s.profiles.isNotEmpty || c.isOn);
-        // Why it's down, or why it's reconnecting.
-        final problem = c.reconnecting || c.phase == ConnectionPhase.failed ? c.error : null;
+        // Why it's down, why it's reconnecting, or why a change isn't in use.
+        final problem = c.reconnecting || c.phase == ConnectionPhase.failed ? c.error : c.changeError;
         final button = AppButton(
           label: c.isOn ? 'Disconnect' : 'Connect',
           icon: Icons.power_settings_new,
@@ -2285,7 +2292,7 @@ class VpnSummaryCard extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: AppText.ui(11, FontWeight.w400,
-                            problem == null ? AppColors.text2 : (c.reconnecting ? AppColors.warn : AppColors.bad)),
+                            problem == null ? AppColors.text2 : (c.isOn ? AppColors.warn : AppColors.bad)),
                       ),
                     ],
                   ],

@@ -46,6 +46,7 @@ class ShareController extends ChangeNotifier {
     required V2rayStore store,
     required this.vpnConnected,
     required this.reconnectVpn,
+    this.entryPort,
     ShareHost? host,
     bool useDefaultHost = true,
     PhysicalLinkReader? links,
@@ -68,8 +69,12 @@ class ShareController extends ChangeNotifier {
   /// Whether IRNet's VPN is connected now.
   final bool Function() vpnConnected;
 
-  /// Reconnects a connected VPN, so its config gains the share entry.
+  /// Gives a connected VPN the settings as they are now, so its config gains
+  /// the share entry.
   final Future<void> Function() reconnectVpn;
+
+  /// Where the connected VPN has the share entry, when not at its own port.
+  final int? Function()? entryPort;
 
   ShareSettings? _settings;
   ShareHostStatus _status = const ShareHostStatus();
@@ -263,8 +268,8 @@ class ShareController extends ChangeNotifier {
     await _applyReporting();
   }
 
-  /// IRNet's VPN connected or disconnected: on desktop the share core
-  /// switches here (Android's service follows the VPN itself).
+  /// IRNet's VPN connected or disconnected, or its entry moved: on desktop
+  /// the share core switches here (Android's service follows the VPN itself).
   Future<void> onVpnChanged() async {
     if (!enabled || host == null || host!.followsVpn) return;
     await _applyReporting();
@@ -289,8 +294,9 @@ class ShareController extends ChangeNotifier {
       await h.stop();
       return;
     }
-    final entry = s.entry;
-    if (entry == null) return;
+    final own = s.entry;
+    if (own == null) return;
+    final entry = (port: entryPort?.call() ?? own.port, user: own.user, pass: own.pass);
     final cores = ShareConfig.cores(s.spec, route: s.route, entry: entry);
     final n = s.devices.length;
     final who = n == 1 ? '1 device' : '$n devices';

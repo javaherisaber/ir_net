@@ -66,6 +66,13 @@ public final class V2rayCoreManager {
     public AppConfigs.V2RAY_STATES V2RAY_STATE = AppConfigs.V2RAY_STATES.V2RAY_DISCONNECTED;
     /** IRNet patch: this stop came from VpnService.onRevoke (broadcast as REVOKED). */
     public volatile boolean stopRevoked = false;
+    /** IRNet patch: the running config's V2rayConfig.SESSION (broadcast as SESSION). */
+    public volatile String session = "";
+    /**
+     * IRNet patch: the session that was to replace the running one but could
+     * not start, so the running one went on (broadcast as REFUSED).
+     */
+    public volatile String refusedSession = null;
     private boolean isLibV2rayCoreInitialized = false;
     private CountDownTimer countDownTimer;
     private final java.util.concurrent.ExecutorService trafficExecutor =
@@ -152,6 +159,8 @@ public final class V2rayCoreManager {
                 connection_info_intent.putExtra("UPLOAD_TRAFFIC", totalUpload);
                 connection_info_intent.putExtra("DOWNLOAD_TRAFFIC", totalDownload);
                 connection_info_intent.putExtra("REVOKED", stopRevoked);
+                connection_info_intent.putExtra("SESSION", session);
+                connection_info_intent.putExtra("REFUSED", refusedSession);
                 context.sendBroadcast(connection_info_intent);
             }
 
@@ -226,6 +235,8 @@ public final class V2rayCoreManager {
                 return false;
             }
             V2RAY_STATE = AppConfigs.V2RAY_STATES.V2RAY_CONNECTED;
+            session = v2rayConfig.SESSION;
+            refusedSession = null;
             final Context timerContext = v2rayServicesListener.getService().getApplicationContext();
             new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
                 if (isV2rayCoreRunning() &&
@@ -259,6 +270,47 @@ public final class V2rayCoreManager {
             Log.e("V2RAY_CORE", "Core restart failed", e);
             return false;
         }
+    }
+
+    /**
+     * IRNet patch: stops the core for one that replaces it on a VPN that
+     * stays up (V2rayVPNService.replace). Unlike stopCore(), the service
+     * stays and nothing is reported as disconnected: the status timer goes on
+     * saying "connected" for the session being replaced, which is what the
+     * apps see (they are still inside the VPN).
+     */
+    public synchronized void stopLoopForReplacement() throws Exception {
+        if (isV2rayCoreRunning()) coreController.stopLoop();
+    }
+
+    /**
+     * IRNet patch: runs a config after stopLoopForReplacement(). [json] and
+     * [tunFd] are as in startCore(). False when it doesn't start.
+     */
+    public synchronized boolean startReplacement(final String json, final int tunFd) {
+        try {
+            if (tunFd > 0) {
+                coreController.registerProcessFinder(new AppProcessFinder(
+                        v2rayServicesListener.getService().getApplicationContext()));
+            }
+            coreController.startLoop(json, tunFd);
+            boolean running = isV2rayCoreRunning();
+            Log.i("V2RAY_CORE", "Core replaced; isRunning=" + running);
+            return running;
+        } catch (Exception e) {
+            Log.e("V2RAY_CORE", "Core replacement failed", e);
+            return false;
+        }
+    }
+
+    /**
+     * IRNet patch: [config] runs now; the status reports it from here on.
+     * [refused]: the session it runs instead of, when that one didn't start.
+     */
+    public void onReplaced(final V2rayConfig config, final String refused) {
+        V2RAY_STATE = AppConfigs.V2RAY_STATES.V2RAY_CONNECTED;
+        session = config.SESSION;
+        refusedSession = refused;
     }
 
     public void stopCore() {
@@ -304,6 +356,7 @@ public final class V2rayCoreManager {
             connection_info_intent.putExtra("UPLOAD_TRAFFIC", uploadSpeed);
             connection_info_intent.putExtra("DOWNLOAD_TRAFFIC", uploadSpeed);
             connection_info_intent.putExtra("REVOKED", stopRevoked);
+            connection_info_intent.putExtra("SESSION", session);
             try {
                 v2rayServicesListener.getService().getApplicationContext().sendBroadcast(connection_info_intent);
             } catch (Exception e) {

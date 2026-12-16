@@ -409,6 +409,14 @@ void main() {
     expect(find.byTooltip('Disconnect'), findsOneWidget, reason: 'the phone tile has a power button');
     await _shot(tester, 'vpn_tile_connected');
 
+    // A setting it can't take on: it stays connected as it was, and says so.
+    engine.failWith = const VpnChangeFailed('Xray: bad rule');
+    await tester.runAsync(() => bloc.v2ray.setBypassApps(const ['bank']));
+    await tester.pump();
+    expect(find.text('Connected'), findsNWidgets(2));
+    expect(find.textContaining('isn\'t in use yet'), findsWidgets);
+
+    await tester.runAsync(() => bloc.v2ray.disconnect());
     engine.failWith = const VpnException('Xray: failed to dial: connection refused');
     await tester.runAsync(() => bloc.v2ray.connect());
     await tester.pump();

@@ -56,7 +56,7 @@ class AppBloc with AppSystemTray {
       id: 'shield-exposure',
     ),
     routeChanges: () => v2ray.state
-        .map((s) => (s.loaded, s.connection.phase, s.connection.since,
+        .map((s) => (s.loaded, s.connection.phase, s.connection.changing, s.connection.since,
             s.connection.profileId, s.connection.activeProfileId, s.networkCut))
         .distinct()
         .skip(1),
@@ -65,7 +65,7 @@ class AppBloc with AppSystemTray {
 
   ShieldRoute? _shieldRoute() {
     final s = v2ray.value;
-    if (!s.loaded || s.connection.isBusy || s.networkCut) return null;
+    if (!s.loaded || s.connection.isBusy || s.connection.changing || s.networkCut) return null;
     final engine = v2ray.engine;
     final coreProxy = s.connection.httpProxy ?? (engine is DesktopVpnEngine ? engine.diagnosticProxy : null);
     final connected = s.connection.isConnected;

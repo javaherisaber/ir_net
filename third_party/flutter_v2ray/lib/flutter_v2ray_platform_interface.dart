@@ -44,6 +44,8 @@ abstract class FlutterV2rayPlatform extends PlatformInterface {
     List<String>? allowedApps,
     List<String>? bypassSubnets,
     bool proxyOnly = false,
+    String? session,
+    bool replace = false,
   }) {
     throw UnimplementedError('startV2Ray() has not been implemented.');
   }

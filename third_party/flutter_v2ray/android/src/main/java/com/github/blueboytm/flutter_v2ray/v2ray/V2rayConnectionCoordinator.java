@@ -94,6 +94,42 @@ public final class V2rayConnectionCoordinator {
         });
     }
 
+    /**
+     * IRNet patch: gives [config] to the VPN that is running, which switches
+     * to it without going down (V2rayVPNService.replace). start() would stop
+     * it first, and every app would be outside the VPN until the new one is
+     * up. Without a running VPN the service answers DISCONNECTED for this
+     * config's session, and the caller starts it the normal way.
+     */
+    public static void replace(Context context, V2rayConfig config) {
+        final Context appContext = context.getApplicationContext();
+        HANDLER.post(() -> {
+            clearStopWait();
+            requestedRunning = true;
+            requestedMode = AppConfigs.V2RAY_CONNECTION_MODES.VPN_TUN;
+            // The VPN may turn it down, or be gone: a start() with the same
+            // config that follows is not a duplicate.
+            requestedSignature = null;
+            AppConfigs.V2RAY_CONNECTION_MODE = requestedMode;
+            AppConfigs.V2RAY_CONFIG = config;
+            Intent intent = new Intent(appContext, V2rayVPNService.class);
+            intent.putExtra("COMMAND", AppConfigs.V2RAY_SERVICE_COMMANDS.START_SERVICE);
+            intent.putExtra("V2RAY_CONFIG", config);
+            intent.putExtra(V2rayVPNService.EXTRA_REPLACE, true);
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appContext.startForegroundService(intent);
+                } else {
+                    appContext.startService(intent);
+                }
+                Log.i(TAG, "Replacement dispatched to the running VPN");
+            } catch (RuntimeException e) {
+                // The VPN goes on with its config; the caller times out.
+                Log.e(TAG, "Unable to reach the running VPN", e);
+            }
+        });
+    }
+
     public static void stop(Context context) {
         final Context appContext = context.getApplicationContext();
         HANDLER.post(() -> {

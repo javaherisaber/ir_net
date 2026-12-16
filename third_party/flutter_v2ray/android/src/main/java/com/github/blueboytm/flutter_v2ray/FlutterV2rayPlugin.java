@@ -94,7 +94,8 @@ public class FlutterV2rayPlugin implements FlutterPlugin, ActivityAware, PluginR
                     V2rayController.StartV2ray(binding.getApplicationContext(),
                             call.argument("remark"), call.argument("config"),
                             call.argument("blocked_apps"), call.argument("allowed_apps"),
-                            call.argument("bypass_subnets"), requestedMode);
+                            call.argument("bypass_subnets"), requestedMode,
+                            call.argument("session"), Boolean.TRUE.equals(call.argument("replace")));
                     result.success(null);
                     break;
                 case "stopV2Ray":

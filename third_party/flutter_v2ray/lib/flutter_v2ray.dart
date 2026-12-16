@@ -72,6 +72,18 @@ class FlutterV2ray {
   ///   If it is true, only the v2ray proxy will be executed,
   ///
   ///   and the VPN tunnel will not be executed.
+  ///
+  /// session (IRNet patch):
+  ///
+  ///   Names this start in the status broadcasts ("SESSION"), so a report
+  ///   about it can be told from one about the connection before it.
+  ///
+  /// replace (IRNet patch):
+  ///
+  ///   Hands this config to the VPN that is running, which switches to it
+  ///   without going down: no app is outside the VPN in between. When the
+  ///   config doesn't start, the VPN goes on with the one before and reports
+  ///   this [session] as "REFUSED". Not for [proxyOnly].
   Future<void> startV2Ray({
     required String remark,
     required String config,
@@ -79,6 +91,8 @@ class FlutterV2ray {
     List<String>? allowedApps,
     List<String>? bypassSubnets,
     bool proxyOnly = false,
+    String? session,
+    bool replace = false,
     String notificationDisconnectButtonName = "DISCONNECT",
   }) async {
     _validateXrayJson(config);
@@ -90,6 +104,8 @@ class FlutterV2ray {
       allowedApps: allowedApps,
       proxyOnly: proxyOnly,
       bypassSubnets: bypassSubnets,
+      session: session,
+      replace: replace,
       notificationDisconnectButtonName: notificationDisconnectButtonName,
     );
   }

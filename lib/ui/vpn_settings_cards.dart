@@ -260,7 +260,7 @@ class _AppsCardState extends State<_AppsCard> {
   Future<void> _choose() async {
     final chosen = await showDialog<List<String>>(
       context: context,
-      builder: (_) => _AppPickerDialog(selected: _apps, apps: _known),
+      builder: (_) => _AppPickerDialog(selected: _apps, apps: _known, only: _only),
     );
     if (chosen != null) await _set(chosen);
   }
@@ -337,7 +337,10 @@ class _AppsCardState extends State<_AppsCard> {
 }
 
 class _AppPickerDialog extends StatefulWidget {
-  const _AppPickerDialog({required this.selected, required this.apps});
+  const _AppPickerDialog({required this.selected, required this.apps, required this.only});
+
+  /// Picks the only apps that use the VPN, rather than the ones that skip it.
+  final bool only;
   final List<String> selected;
   final List<AppChoice> apps;
 
@@ -397,7 +400,7 @@ class _AppPickerDialogState extends State<_AppPickerDialog> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Apps that skip the VPN', style: AppText.ui(16, FontWeight.w700, AppColors.text)),
+              Text(widget.only ? 'Apps that use the VPN' : 'Apps that skip the VPN', style: AppText.ui(16, FontWeight.w700, AppColors.text)),
               const SizedBox(height: 10),
               TextField(
                 onChanged: (v) => setState(() => _query = v.trim()),

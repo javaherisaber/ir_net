@@ -20,6 +20,12 @@ class FakeEngine implements VpnEngine {
   /// Every [connect] call, failed ones included.
   int attempts = 0;
 
+  /// Holds [connect] back until it completes.
+  Completer<void>? hold;
+
+  /// Where the share entry ends up (EngineSession.sharePort).
+  int? sharePort;
+
   /// What [probe] answers; a function so tests can count calls, or hold an
   /// answer back (a stopped core answers nothing until a timeout).
   FutureOr<bool> Function() probeResult = () => true;
@@ -52,9 +58,11 @@ class FakeEngine implements VpnEngine {
   @override
   Future<EngineSession> connect(List<V2rayProfile> profiles, ConnectOptions options) async {
     attempts++;
+    await hold?.future;
     if (failWith != null) throw failWith!;
     connects.add(FakeConnect(profiles, options));
-    return EngineSession(httpProxy: options.mode == VpnMode.tunnel ? null : '127.0.0.1:10809', systemProxy: true);
+    return EngineSession(
+        httpProxy: options.mode == VpnMode.tunnel ? null : '127.0.0.1:10809', sharePort: sharePort, systemProxy: true);
   }
 
   @override
@@ -68,8 +76,10 @@ class FakeEngine implements VpnEngine {
 
   @override
   Future<void> recover() async {}
-}
 
+  @override
+  Future<void> lookUpAhead(List<V2rayProfile> profiles) async {}
+}
 
 class FakeConnect {
   FakeConnect(this.profiles, this.options);

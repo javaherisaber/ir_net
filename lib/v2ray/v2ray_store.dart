@@ -38,6 +38,7 @@ class V2rayStore {
   /// The last connection as started, for the Android Quick Settings tile
   /// (read natively by VpnTileService.kt as "flutter.v2ray.quickConnect").
   static const _quickConnectKey = 'v2ray.quickConnect';
+  static const _appliedKey = 'v2ray.applied';
 
   /// VPN sharing: this device's share (ShareSettings) and where shares it
   /// connects to were last found.
@@ -202,17 +203,30 @@ class V2rayStore {
   Future<void> saveQuickConnect(Map<String, dynamic> value) async =>
       (await SharedPreferences.getInstance()).setString(_quickConnectKey, jsonEncode(value));
 
-  /// Forgets the tile's saved connection when its config is removed.
-  Future<void> forgetQuickConnect(Set<String> removedProfileIds) async {
+  /// Forgets the tile's saved connection: when its config is removed, or
+  /// (without [removedProfileIds]) when the settings it was made with no
+  /// longer hold. The tile opens IRNet then.
+  Future<void> forgetQuickConnect([Set<String>? removedProfileIds]) async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_quickConnectKey);
     if (raw == null) return;
+    if (removedProfileIds == null) {
+      await prefs.remove(_quickConnectKey);
+      return;
+    }
     try {
       final id = (jsonDecode(raw) as Map)['profileId'];
       if (!removedProfileIds.contains(id)) return;
     } catch (_) {}
     await prefs.remove(_quickConnectKey);
   }
+
+  /// A fingerprint of the settings the VPN runs with (V2rayBloc), for an
+  /// Android VPN that goes on while IRNet restarts.
+  Future<String?> loadApplied() async => (await SharedPreferences.getInstance()).getString(_appliedKey);
+
+  Future<void> saveApplied(String value) async =>
+      (await SharedPreferences.getInstance()).setString(_appliedKey, value);
 
   Future<void> saveRecovery(Map<String, dynamic>? value) async {
     final prefs = await SharedPreferences.getInstance();

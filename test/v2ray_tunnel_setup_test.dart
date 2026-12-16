@@ -166,6 +166,90 @@ function ask(id, user, local, active) { return String(rules[0]({ id: id }, { use
       expect(File(p.windows.join(task.requestDir, 'stop')).existsSync(), isTrue);
     });
 
+    test('the second tunnel has its own files and its own stop', () async {
+      File(p.windows.join(task.requestDir, 'stop'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('stop');
+      await task.startCore(config: '{}', assetDir: 'x', slot: TunnelSlot.second);
+      final request = jsonDecode(File(p.windows.join(task.requestDir, 'request.json')).readAsStringSync()) as Map;
+      expect(request['slot'], 2);
+      expect(File(p.windows.join(task.requestDir, 'stop')).existsSync(), isTrue,
+          reason: 'the first one may not have seen it yet');
+      await task.stopCore(TunnelSlot.second);
+      expect(File(p.windows.join(task.requestDir, 'stop-2')).existsSync(), isTrue);
+    });
+
+    test('the helper runs one tunnel beside the other, and stops just the one asked for', () async {
+      // The real script in a test folder, without administrator rights, with
+      // a stand-in for the core that only waits.
+      final profile = await Directory('${tmp.path}/me').create();
+      final real = {
+        'ProgramData': p.join(tmp.path, 'pd'),
+        'LOCALAPPDATA': p.join(profile.path, 'la'),
+        'USERPROFILE': profile.path,
+      };
+      final program = await Directory(p.join(real['ProgramData']!, 'IRNet', 'state')).create(recursive: true);
+      final helper = File(p.join(program.parent.path, 'tunnel-helper.ps1'))
+        ..writeAsStringSync(WindowsTunnelTask.helperScript);
+      final built = await Process.run('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command', //
+        "Add-Type -OutputType ConsoleApplication -OutputAssembly '${p.join(program.parent.path, 'xray.exe')}' "
+            "-TypeDefinition 'class X { static void Main() { System.Threading.Thread.Sleep(60000); } }'",
+      ]);
+      expect(built.exitCode, 0, reason: '${built.stderr}');
+      final helpers = <Future<int>>[];
+      final t = WindowsTunnelTask(
+        environment: real,
+        run: (exe, args) async {
+          final process = await Process.start('powershell.exe',
+              ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper.path],
+              // Not merged into ours: Start-Process fails over a name that is
+              // there twice, spelled differently.
+              includeParentEnvironment: false,
+              environment: {
+                for (final e in Platform.environment.entries)
+                  if (!real.keys.any((k) => k.toLowerCase() == e.key.toLowerCase())) e.key: e.value,
+                ...real,
+              });
+          process.stdout.transform(utf8.decoder).listen(printOnFailure);
+          process.stderr.transform(utf8.decoder).listen(printOnFailure);
+          helpers.add(process.exitCode);
+          return ProcessResult(0, 0, '', '');
+        },
+      );
+      final config = XrayConfigBuilder.encode(XrayConfigBuilder.tunnel(
+          ShareLinkParser.parse('trojan://pw@192.0.2.1:443?security=tls&sni=t.example.com#T'),
+          httpPort: 1,
+          os: 'windows'));
+      Future<bool> runs(int? pid) async =>
+          '${(await Process.run('tasklist', ['/FI', 'PID eq $pid', '/NH'])).stdout}'.contains('xray.exe');
+
+      final first = await t.startCore(config: config, assetDir: '');
+      final firstPid = first.pid;
+      expect(await runs(firstPid), isTrue);
+      final second = await t.startCore(config: config, assetDir: '', slot: TunnelSlot.second);
+      final secondPid = second.pid;
+      expect(secondPid, isNot(firstPid));
+      expect(await runs(firstPid), isTrue, reason: 'the old one stays while the new one starts');
+      expect(await runs(secondPid), isTrue);
+
+      await first.stop();
+      expect(first.hasExited, isTrue);
+      expect(await runs(firstPid), isFalse);
+      expect(await runs(secondPid), isTrue);
+      expect(second.hasExited, isFalse);
+
+      // And back to the first slot, for the next change.
+      final third = await t.startCore(config: config, assetDir: '');
+      final thirdPid = third.pid;
+      expect(await runs(secondPid), isTrue);
+      await second.stop();
+      expect(await runs(thirdPid), isTrue);
+      await third.stop();
+      expect(await runs(thirdPid), isFalse);
+      await Future.wait(helpers);
+    }, skip: !Platform.isWindows, timeout: const Timeout(Duration(minutes: 2)));
+
     test('the kill switch goes through the task once it is set up', () async {
       final ks = WindowsKillSwitch(run: fakeRun, environment: env);
       Directory(task.programDir).createSync(recursive: true);

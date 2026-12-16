@@ -54,6 +54,23 @@ example app, docs and Gradle wrapper are left out.
    sharing's password-protected entry (lib/v2ray/share), which tun2socks
    can't use.
 
+6. **New settings without a gap** (`startV2Ray(session:, replace:)`,
+   `V2rayConnectionCoordinator.replace`, `V2rayVPNService.replace`,
+   `V2rayCoreManager.stopLoopForReplacement` / `startReplacement` /
+   `onReplaced`): upstream stops the VPN before starting it with another
+   config, and for those seconds every app's traffic leaves with the phone's
+   own address. With `replace`, a running VPN takes the config over in place:
+   - only the core and tun2socks stop; the VPN interface stays and catches
+     the traffic, which waits;
+   - `buildTun` establishes the new interface (with the new app lists and
+     routes) before it closes the old one;
+   - when the new config doesn't start, the previous one runs again.
+
+   The status broadcasts carry `SESSION` (the start they are about) and
+   `REFUSED` (the session that didn't start), so IRNet can tell the old
+   config's reports from the new one's. Without a running VPN the service
+   answers DISCONNECTED for that session, and IRNet starts it normally.
+
 ## Updating
 
 When moving to a newer flutter_v2ray, copy its `lib/`, `android/` (minus

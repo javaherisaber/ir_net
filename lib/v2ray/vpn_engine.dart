@@ -29,6 +29,17 @@ class VpnException implements Exception {
   String toString() => message;
 }
 
+/// A change to a running VPN (its settings, or another server) that didn't
+/// work out. The VPN still runs as it was before: nothing went outside it.
+class VpnChangeFailed extends VpnException {
+  const VpnChangeFailed(super.message);
+}
+
+/// Android took the VPN away while it changed (see [EngineStopped.revoked]).
+class VpnRevoked extends VpnException {
+  const VpnRevoked(super.message);
+}
+
 /// Something the engine reports on its own.
 sealed class EngineEvent {
   const EngineEvent();
@@ -97,7 +108,8 @@ class ConnectOptions {
 }
 
 class EngineSession {
-  const EngineSession({this.httpProxy, this.udpProxy, this.socksProxy, required this.systemProxy, this.note});
+  const EngineSession(
+      {this.httpProxy, this.udpProxy, this.socksProxy, this.sharePort, required this.systemProxy, this.note});
 
   /// Local HTTP proxy for IRNet's own requests ("[user:pass@]127.0.0.1:port"),
   /// or null when they already go through the tunnel.
@@ -111,6 +123,10 @@ class EngineSession {
   /// Desktop Proxy and Service modes: the local SOCKS5 inbound
   /// ("127.0.0.1:port") other apps can be pointed at.
   final String? socksProxy;
+
+  /// Desktop: where the share entry ([ConnectOptions.shareEntry]) listens,
+  /// which isn't its own port while that one was taken.
+  final int? sharePort;
   final bool systemProxy;
   final String? note;
 }
@@ -146,9 +162,19 @@ abstract class VpnEngine {
 
   /// Connects to [profiles]: one config, or for Auto several, which the
   /// core switches between by latency and health.
+  ///
+  /// While the VPN is on, this changes it: traffic that goes through the VPN
+  /// before and after never goes outside it in between (at worst it waits).
+  /// When the change doesn't work out the VPN goes on as it was, and this
+  /// throws [VpnChangeFailed]. Any other [VpnException] leaves it off.
   Future<EngineSession> connect(List<V2rayProfile> profiles, ConnectOptions options);
 
   Future<void> disconnect();
+
+  /// The user may switch to one of [profiles]: looks their servers' addresses
+  /// up while the VPN works, where lookups go through it. Once it stops
+  /// working, a switch to another server couldn't find that one otherwise.
+  Future<void> lookUpAhead(List<V2rayProfile> profiles);
 
   /// Undoes what a crash left behind (OS proxy, orphaned core).
   Future<void> recover();
@@ -191,6 +217,9 @@ class UnsupportedVpnEngine implements VpnEngine {
   Future<void> disconnect() async {}
 
   @override
+  Future<void> lookUpAhead(List<V2rayProfile> profiles) async {}
+
+  @override
   Future<void> recover() async {}
 
   @override
@@ -208,33 +237,148 @@ class UnsupportedVpnEngine implements VpnEngine {
 
 // ───────────────────────────── Desktop ─────────────────────────────
 
+/// Starts the desktop cores: Proxy and Service mode's as a child process,
+/// Tunnel mode's with the rights it needs. Tests swap it.
+@visibleForTesting
+class DesktopCores {
+  const DesktopCores(this.binary);
+  final String binary;
+
+  Future<XrayInstance> local(String config, {required String assetDir}) =>
+      ProcessXrayRunner(binary, assetDir: assetDir).start(config, label: 'vpn');
+
+  /// [recovery] is what undoes it after a crash (DesktopVpnEngine.recover).
+  Future<({XrayInstance instance, Map<String, dynamic> recovery})> tunnel(
+    String config, {
+    required String assetDir,
+    required TunnelSlot slot,
+  }) async {
+    final work = await ProcessXrayRunner.workDir();
+    await _cleanOldTunnelDirs(work);
+    final dir = Directory(p.join(work.path, 'tunnel-${DateTime.now().millisecondsSinceEpoch}'));
+    // Each OS gets a one-time setup (one prompt) so later connects don't ask;
+    // where that isn't possible, the core starts elevated with a prompt.
+    Future<({XrayInstance instance, Map<String, dynamic> recovery})> promptEveryTime() async => (
+          instance: await ElevatedCoreLauncher().start(
+            binary: binary,
+            config: config,
+            assetDir: assetDir,
+            controlDir: dir,
+            dnsServers: XrayConfigBuilder.tunDnsServers,
+          ) as XrayInstance,
+          recovery: <String, dynamic>{'tunnelDir': dir.path},
+        );
+    if (Platform.isMacOS) {
+      // A root helper behind a sudoers rule for this user.
+      final helper = MacTunnelHelper();
+      if (!await helper.isReady(binary)) await helper.install(binary);
+      final instance = await helper.startCore(
+          config: config, assetDir: assetDir, dnsServices: await MacSystemProxy().services(), slot: slot);
+      return (instance: instance, recovery: <String, dynamic>{'macHelper': true});
+    }
+    if (Platform.isWindows && await WindowsTunnelTask().userIsAdmin()) {
+      // A scheduled task with the user's full rights, started without UAC.
+      final task = WindowsTunnelTask();
+      if (!await task.isReady(binary)) await task.install(binary);
+      final instance = await task.startCore(config: config, assetDir: assetDir, slot: slot);
+      return (instance: instance, recovery: <String, dynamic>{'windowsTask': true});
+    }
+    if (Platform.isLinux) {
+      // No root at all: a copy of the core with just the network capabilities.
+      try {
+        final setup = LinuxTunnelSetup();
+        if (!await setup.isReady(binary)) await setup.install(binary);
+        final instance = await ProcessXrayRunner(LinuxTunnelSetup.xrayPath, assetDir: assetDir)
+            .start(config, label: 'tunnel-${slot.name}');
+        return (instance: instance, recovery: <String, dynamic>{'pid': instance.pid});
+      } on LinuxTunnelSetupUnavailable catch (e) {
+        debugPrint('V2Ray: password-free tunnel unavailable ($e); asking each time');
+      }
+    }
+    return promptEveryTime();
+  }
+
+  static Future<void> _cleanOldTunnelDirs(Directory work) async {
+    await for (final e in work.list()) {
+      if (e is Directory && p.basename(e.path).startsWith('tunnel-') && File(p.join(e.path, 'exited')).existsSync()) {
+        try {
+          await e.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
+  }
+}
+
+/// A desktop connection that is up.
+class _DesktopConnection {
+  _DesktopConnection({
+    required this.instance,
+    required this.mode,
+    required this.config,
+    required this.httpPort,
+    required this.recovery,
+    this.socksPort,
+    this.sharePort,
+    this.slot,
+    this.tunnelInterface,
+  });
+
+  XrayInstance instance;
+  final VpnMode mode;
+
+  /// The core's config as it runs, to run it again should a change fail.
+  final String config;
+
+  /// The local HTTP inbound (health checks go through it).
+  final int httpPort;
+  final int? socksPort;
+  final int? sharePort;
+
+  /// Tunnel mode: the slot it's in, and the interface the default route uses.
+  final TunnelSlot? slot;
+  final String? tunnelInterface;
+
+  Map<String, dynamic> recovery;
+}
+
 /// Windows, macOS, Linux: the bundled core as a child process with SOCKS and
 /// HTTP inbounds on localhost, and the OS proxy pointed at them.
+///
+/// Changing a connection that is up never opens a gap traffic could leave
+/// through as it is:
+/// - into or out of a tunnel, the new core comes up beside the old one, which
+///   stops once the new one has the traffic;
+/// - between Proxy and Service mode, the OS proxy stays on the local ports
+///   while the core behind them is restarted, so apps get no connection
+///   for that moment rather than a direct one.
 class DesktopVpnEngine implements VpnEngine {
-  DesktopVpnEngine(this.store, {SystemProxy? proxy, String? binary})
+  DesktopVpnEngine(this.store, {SystemProxy? proxy, String? binary, @visibleForTesting DesktopCores? cores})
       : _proxy = proxy ?? SystemProxy.forPlatform(),
-        _binary = binary ?? XrayBinary.locate();
+        _binary = binary ?? XrayBinary.locate(),
+        _testCores = cores;
 
   final V2rayStore store;
   final SystemProxy? _proxy;
   final String? _binary;
+  final DesktopCores? _testCores;
+  late final DesktopCores _cores = _testCores ?? DesktopCores(_binary!);
   final _events = StreamController<EngineEvent>.broadcast();
 
-  XrayInstance? _instance;
+  _DesktopConnection? _live;
+
+  /// The user's own OS proxy settings while IRNet's are in force.
   Map<String, dynamic>? _snapshot;
   bool _stopping = false;
 
-  /// The live connection's local HTTP inbound (health checks go through it).
-  int? _httpPort;
+  /// [connect] is changing the live connection: it deals with a core that
+  /// ends meanwhile.
+  bool _changing = false;
 
   /// Independent control path for comparing the OS route with the VPN in TUN mode.
-  String? get diagnosticProxy => _httpPort == null ? null : '127.0.0.1:$_httpPort';
-
-  /// Tunnel mode: the interface the default route used before the tunnel.
-  String? _tunnelInterface;
+  String? get diagnosticProxy => switch (_live) { final c? => '127.0.0.1:${c.httpPort}', null => null };
 
   @override
-  String? get testInterface => _instance == null ? null : _tunnelInterface;
+  String? get testInterface => _live?.tunnelInterface;
 
   @override
   Future<String?> currentTestInterface() async => testInterface;
@@ -262,36 +406,66 @@ class DesktopVpnEngine implements VpnEngine {
   Future<ProcessXrayRunner> _runner() async =>
       ProcessXrayRunner(_binary!, assetDir: (await assetDirectory())!.path);
 
+  Future<String> _assetDir() async => _testCores != null ? '' : (await assetDirectory())!.path;
+
   @override
   Stream<EngineEvent> get events => _events.stream;
 
   @override
   Future<EngineSession> connect(List<V2rayProfile> profiles, ConnectOptions options) async {
     if (_binary == null) throw const VpnException(XrayBinary.missingMessage);
-    await disconnect();
-    if (options.mode == VpnMode.tunnel) {
-      // Read before the tunnel takes the default route over.
-      _tunnelInterface = await PhysicalInterface.find();
-      return _connectTunnel(profiles, options);
+    final tunnel = options.mode == VpnMode.tunnel;
+    final live = _live;
+    if (live == null || live.instance.hasExited) {
+      await disconnect();
+      return tunnel ? _startTunnel(profiles, options) : _startLocal(profiles, options);
     }
-    final bypassLan = options.bypassLan;
-    final rules = options.rules;
-    final socks = await LocalPorts.pick(preferredSocksPort);
-    final http = await LocalPorts.pick(preferredHttpPort, avoid: {socks});
-    final config = XrayConfigBuilder.connection(profiles.first,
-        socksPort: socks,
-        httpPort: http,
-        bypassLan: bypassLan,
-        rules: rules,
-        balanced: profiles,
-        fragment: options.fragment,
-        bypassApps: options.bypassApps,
-        onlyApps: _withSelf(options.onlyApps),
-        shareEntry: options.shareEntry);
+    _changing = true;
+    try {
+      if (tunnel) return await _startTunnel(profiles, options, replaces: live);
+      if (live.mode == VpnMode.tunnel) return await _startLocal(profiles, options, replaces: live);
+      return await _restartLocal(profiles, options, live);
+    } catch (e) {
+      final message = e is VpnException ? e.message : '$e';
+      if (identical(_live, live) && !live.instance.hasExited) throw VpnChangeFailed(message);
+      // The old core ended as well: nothing is left to go on with.
+      await disconnect();
+      throw VpnException(message);
+    } finally {
+      _changing = false;
+      final now = _live?.instance;
+      if (now != null && now.hasExited) unawaited(_onExit(now));
+    }
+  }
 
+  // ───────────────────────────── Proxy and Service mode ─────────────────────────────
+
+  String _localConfig(List<V2rayProfile> profiles, ConnectOptions options,
+          {required int socks, required int http, required int? sharePort}) =>
+      XrayConfigBuilder.encode(XrayConfigBuilder.connection(profiles.first,
+          socksPort: socks,
+          httpPort: http,
+          bypassLan: options.bypassLan,
+          rules: options.rules,
+          balanced: profiles,
+          fragment: options.fragment,
+          bypassApps: options.bypassApps,
+          onlyApps: _withSelf(options.onlyApps),
+          shareEntry: _entryAt(options.shareEntry, sharePort)));
+
+  /// The share entry's port: a core that comes up beside another one can't
+  /// listen on the same.
+  static Future<int?> _pickSharePort(ShareEntry? entry, {Set<int> avoid = const {}}) async =>
+      entry == null ? null : await LocalPorts.pick(entry.port, avoid: avoid);
+
+  static ShareEntry? _entryAt(ShareEntry? entry, int? port) =>
+      entry == null || port == null ? null : (port: port, user: entry.user, pass: entry.pass);
+
+  /// Runs a local core and waits for its HTTP port.
+  Future<XrayInstance> _runLocal(String config, int http) async {
     final XrayInstance instance;
     try {
-      instance = await (await _runner()).start(XrayConfigBuilder.encode(config), label: 'vpn');
+      instance = await _cores.local(config, assetDir: await _assetDir());
     } on XrayStartException catch (e) {
       throw VpnException(e.message);
     }
@@ -300,32 +474,143 @@ class DesktopVpnEngine implements VpnEngine {
       await instance.stop();
       throw VpnException(tail.isEmpty ? 'The Xray core stopped right after starting' : 'Xray: $tail');
     }
-    _instance = instance;
-    _httpPort = http;
-    unawaited(instance.exited.then((_) => _onExit(instance)));
+    return instance;
+  }
 
-    String? note;
-    var systemProxy = false;
-    // Service mode: just the local proxy, the OS proxy stays as it is.
-    final proxy = options.mode == VpnMode.service ? null : _proxy;
-    if (proxy != null) {
-      try {
-        _snapshot = await proxy.snapshot();
-        // Saved before touching anything, so a crash can be undone at next launch.
-        await store.saveRecovery({'pid': instance.pid, 'httpPort': http, 'proxy': _snapshot});
-        await proxy.apply(httpPort: http, socksPort: socks, bypassLan: bypassLan, rules: rules);
-        systemProxy = true;
-      } catch (e) {
-        _snapshot = null;
-        await store.saveRecovery({'pid': instance.pid});
-        note = 'The system proxy wasn\'t set ($e). Apps can still use HTTP proxy 127.0.0.1:$http '
-            'or SOCKS5 127.0.0.1:$socks.';
-      }
-    } else {
-      await store.saveRecovery({'pid': instance.pid});
+  /// Proxy or Service mode, from nothing or beside the tunnel it [replaces].
+  Future<EngineSession> _startLocal(List<V2rayProfile> profiles, ConnectOptions options,
+      {_DesktopConnection? replaces}) async {
+    final socks = await LocalPorts.pick(preferredSocksPort);
+    final http = await LocalPorts.pick(preferredHttpPort, avoid: {socks});
+    final sharePort = await _pickSharePort(options.shareEntry, avoid: {socks, http});
+    final config = _localConfig(profiles, options, socks: socks, http: http, sharePort: sharePort);
+    final instance = await _runLocal(config, http);
+    final next = _DesktopConnection(
+      instance: instance,
+      mode: options.mode,
+      config: config,
+      httpPort: http,
+      socksPort: socks,
+      sharePort: sharePort,
+      recovery: {'pid': instance.pid},
+    );
+    final String? note;
+    try {
+      note = await _pointProxyAt(next, options, previous: replaces, keepOnFailure: replaces != null);
+    } catch (_) {
+      await instance.stop();
+      await store.saveRecovery(replaces?.recovery);
+      rethrow;
     }
-    return EngineSession(
-        httpProxy: '127.0.0.1:$http', socksProxy: '127.0.0.1:$socks', systemProxy: systemProxy, note: note);
+    _adopt(next);
+    if (replaces != null) await _retire(replaces);
+    return _localSession(next, note);
+  }
+
+  /// Between Proxy and Service mode, or either with other settings: the same
+  /// ports, which apps may be set to by hand, so the old core has to go first.
+  /// The OS proxy stays where it is.
+  Future<EngineSession> _restartLocal(
+      List<V2rayProfile> profiles, ConnectOptions options, _DesktopConnection live) async {
+    final socks = live.socksPort!;
+    final http = live.httpPort;
+    final sharePort = live.sharePort ?? await _pickSharePort(options.shareEntry, avoid: {socks, http});
+    final config = _localConfig(profiles, options, socks: socks, http: http, sharePort: sharePort);
+    await live.instance.stop();
+    final XrayInstance instance;
+    try {
+      instance = await _runLocal(config, http);
+    } on VpnException {
+      // As it was. Should that fail too, connect() ends the connection.
+      final again = await _runLocal(live.config, http);
+      live
+        ..instance = again
+        ..recovery = {...live.recovery, 'pid': again.pid};
+      await store.saveRecovery(live.recovery);
+      _adopt(live);
+      rethrow;
+    }
+    final next = _DesktopConnection(
+      instance: instance,
+      mode: options.mode,
+      config: config,
+      httpPort: http,
+      socksPort: socks,
+      sharePort: options.shareEntry == null ? null : sharePort,
+      recovery: {'pid': instance.pid},
+    );
+    final note = await _pointProxyAt(next, options);
+    _adopt(next);
+    return _localSession(next, note);
+  }
+
+  /// Sets the OS proxy for [next], or puts the user's own back in Service
+  /// mode, and saves what undoes [next] after a crash. Returns a note when
+  /// the proxy couldn't be set, or with [keepOnFailure] throws: a tunnel isn't
+  /// given up for a proxy no app would use.
+  Future<String?> _pointProxyAt(_DesktopConnection next, ConnectOptions options,
+      {_DesktopConnection? previous, bool keepOnFailure = false}) async {
+    Future<void> save() => store.saveRecovery({
+          ...next.recovery,
+          if (previous != null) 'previous': previous.recovery,
+        });
+    final proxy = _proxy;
+    // Service mode: just the local proxy, the OS proxy stays as it is.
+    if (options.mode == VpnMode.service || proxy == null) {
+      await save();
+      await _restoreProxy();
+      return null;
+    }
+    final http = next.httpPort;
+    final socks = next.socksPort!;
+    final kept = _snapshot;
+    try {
+      // The user's own settings, not IRNet's from before a change.
+      final snapshot = _snapshot ??= await proxy.snapshot();
+      // Saved before touching anything, so a crash can be undone at next launch.
+      next.recovery = {...next.recovery, 'httpPort': http, 'proxy': snapshot};
+      await save();
+      await proxy.apply(httpPort: http, socksPort: socks, bypassLan: options.bypassLan, rules: options.rules);
+      return null;
+    } catch (e) {
+      if (keepOnFailure) {
+        await _restoreProxy();
+        throw VpnException('The system proxy wasn\'t set ($e).');
+      }
+      if (kept == null) {
+        _snapshot = null;
+        next.recovery = {'pid': next.instance.pid};
+        await save();
+      }
+      return 'The system proxy wasn\'t set ($e). Apps can still use HTTP proxy 127.0.0.1:$http '
+          'or SOCKS5 127.0.0.1:$socks.';
+    }
+  }
+
+  EngineSession _localSession(_DesktopConnection c, String? note) => EngineSession(
+      httpProxy: '127.0.0.1:${c.httpPort}',
+      socksProxy: '127.0.0.1:${c.socksPort}',
+      sharePort: c.sharePort,
+      systemProxy: _snapshot != null && note == null,
+      note: note);
+
+  /// [next] is the connection from here on.
+  void _adopt(_DesktopConnection next) {
+    _live = next;
+    final instance = next.instance;
+    unawaited(instance.exited.then((_) => _onExit(instance)));
+  }
+
+  /// Ends the connection [old] was, now that [_live] has the traffic.
+  Future<void> _retire(_DesktopConnection old) async {
+    if (_live?.mode != VpnMode.proxy) await _restoreProxy();
+    try {
+      await old.instance.stop();
+    } catch (e) {
+      // Nothing uses it any more: no reason to give the new one up.
+      debugPrint('V2Ray: the previous core didn\'t stop: $e');
+    }
+    await store.saveRecovery(_live?.recovery);
   }
 
   /// "Only these apps": IRNet itself too, so its own checks (IP location,
@@ -343,20 +628,30 @@ class DesktopVpnEngine implements VpnEngine {
     return apps.contains(self) ? apps : [...apps, self];
   }
 
+  // ───────────────────────────── Tunnel mode ─────────────────────────────
+
   /// Tunnel mode: the core runs with admin rights (one prompt) and takes
-  /// over the system's routes; nothing else needs a proxy setting.
-  Future<EngineSession> _connectTunnel(List<V2rayProfile> candidates, ConnectOptions options) async {
-    final binary = _binary!;
-    if (Platform.isWindows && !File(p.join(File(binary).parent.path, 'wintun.dll')).existsSync()) {
+  /// over the system's routes; nothing else needs a proxy setting. The
+  /// connection it [replaces] runs on until the new tunnel is up.
+  Future<EngineSession> _startTunnel(List<V2rayProfile> candidates, ConnectOptions options,
+      {_DesktopConnection? replaces}) async {
+    if (Platform.isWindows &&
+        _testCores == null &&
+        !File(p.join(File(_binary!).parent.path, 'wintun.dll')).existsSync()) {
       throw const VpnException('wintun.dll is missing next to xray.exe, so tunnel mode can\'t start. '
           'Run "dart run tool/fetch_xray.dart windows" and rebuild.');
     }
+    // Read before the tunnel takes the default route over (and never one of
+    // IRNet's own).
+    final interface = _testCores != null ? 'eth0' : await PhysicalInterface.find() ?? replaces?.tunnelInterface;
+    final slot = replaces?.slot?.other ?? TunnelSlot.first;
     final os = Platform.isWindows ? 'windows' : (Platform.isMacOS ? 'macos' : 'linux');
     final http = await LocalPorts.pick(preferredHttpPort);
+    final sharePort = await _pickSharePort(options.shareEntry, avoid: {http});
     final pinned = await pinServerAddresses(candidates);
     final profiles = pinned.profiles;
     final resolved = Platform.isLinux && await _linuxResolvedActive();
-    final config = XrayConfigBuilder.tunnel(profiles.first,
+    final config = XrayConfigBuilder.encode(XrayConfigBuilder.tunnel(profiles.first,
         httpPort: http,
         os: os,
         bypassLan: options.bypassLan,
@@ -367,74 +662,42 @@ class DesktopVpnEngine implements VpnEngine {
         fragment: options.fragment,
         bypassApps: options.bypassApps,
         onlyApps: _withSelf(options.onlyApps),
-        shareEntry: options.shareEntry);
+        shareEntry: _entryAt(options.shareEntry, sharePort),
+        slot: slot));
 
-    final work = await ProcessXrayRunner.workDir();
-    await _cleanOldTunnelDirs(work);
-    final dir = Directory(p.join(work.path, 'tunnel-${DateTime.now().millisecondsSinceEpoch}'));
-    late final XrayInstance instance;
-    final encoded = XrayConfigBuilder.encode(config);
-    final assets = (await assetDirectory())!.path;
-    Map<String, dynamic> recovery;
-    // Each OS gets a one-time setup (one prompt) so later connects don't ask;
-    // where that isn't possible, the core starts elevated with a prompt.
-    Future<XrayInstance> promptEveryTime() => ElevatedCoreLauncher().start(
-          binary: binary,
-          config: encoded,
-          assetDir: assets,
-          controlDir: dir,
-          dnsServers: XrayConfigBuilder.tunDnsServers,
-        );
+    final ({XrayInstance instance, Map<String, dynamic> recovery}) started;
     try {
-      if (Platform.isMacOS) {
-        // A root helper behind a sudoers rule for this user.
-        final helper = MacTunnelHelper();
-        if (!await helper.isReady(binary)) await helper.install(binary);
-        instance = await helper.startCore(
-            config: encoded, assetDir: assets, dnsServices: await MacSystemProxy().services());
-        recovery = {'macHelper': true};
-      } else if (Platform.isWindows && await WindowsTunnelTask().userIsAdmin()) {
-        // A scheduled task with the user's full rights, started without UAC.
-        final task = WindowsTunnelTask();
-        if (!await task.isReady(binary)) await task.install(binary);
-        instance = await task.startCore(config: encoded, assetDir: assets);
-        recovery = {'windowsTask': true};
-      } else if (Platform.isLinux) {
-        // No root at all: a copy of the core with just the network capabilities.
-        try {
-          final setup = LinuxTunnelSetup();
-          if (!await setup.isReady(binary)) await setup.install(binary);
-          instance = await ProcessXrayRunner(LinuxTunnelSetup.xrayPath, assetDir: assets)
-              .start(encoded, label: 'tunnel');
-          recovery = {'pid': instance.pid};
-        } on LinuxTunnelSetupUnavailable catch (e) {
-          debugPrint('V2Ray: password-free tunnel unavailable ($e); asking each time');
-          instance = await promptEveryTime();
-          recovery = {'tunnelDir': dir.path};
-        }
-      } else {
-        instance = await promptEveryTime();
-        recovery = {'tunnelDir': dir.path};
-      }
+      started = await _cores.tunnel(config, assetDir: await _assetDir(), slot: slot);
     } on XrayStartException catch (e) {
       throw VpnException(e.message);
     } on SystemProxyException catch (e) {
       throw VpnException(e.message);
     }
-    await store.saveRecovery(recovery);
+    final instance = started.instance;
+    await store.saveRecovery({...started.recovery, if (replaces != null) 'previous': replaces.recovery});
     // pkexec prompts after the helper starts, so allow time to type a password.
     final timeout = Duration(seconds: Platform.isLinux ? 120 : 30);
+    // The TUN has its routes once this port answers (XrayConfigBuilder.tunnel).
     if (!await LocalPorts.waitFor(http, instance, timeout: timeout)) {
       final tail = instance.logTail;
       await instance.stop();
-      await store.saveRecovery(null);
+      await store.saveRecovery(replaces?.recovery);
       throw VpnException(tail.isEmpty ? 'Tunnel mode did not start' : 'Xray: $tail');
     }
-    _instance = instance;
-    _httpPort = http;
-    unawaited(instance.exited.then((_) => _onExit(instance)));
+    _adopt(_DesktopConnection(
+      instance: instance,
+      mode: VpnMode.tunnel,
+      config: config,
+      httpPort: http,
+      sharePort: sharePort,
+      slot: slot,
+      tunnelInterface: interface,
+      recovery: started.recovery,
+    ));
+    if (replaces != null) await _retire(replaces);
     return EngineSession(
       systemProxy: false,
+      sharePort: sharePort,
       note: Platform.isLinux && !resolved
           ? 'System DNS isn\'t sent through the tunnel here (it needs systemd-resolved), so name lookups '
               'may go to your network\'s DNS server.'
@@ -447,6 +710,31 @@ class DesktopVpnEngine implements VpnEngine {
 
   @visibleForTesting
   static void forgetKnownAddresses() => _knownAddresses.clear();
+
+  static bool _isName(String address) => ShareLinkParser.parseIpv4(address) == null && !address.contains(':');
+
+  @override
+  Future<void> lookUpAhead(List<V2rayProfile> profiles) async {
+    if (_live?.mode == VpnMode.tunnel) await rememberAddresses(profiles);
+  }
+
+  /// Looks up the servers of [profiles] whose addresses aren't known yet, a
+  /// few at a time, for [pinServerAddresses] to fall back on.
+  static Future<void> rememberAddresses(List<V2rayProfile> profiles,
+      {Future<List<InternetAddress>> Function(String host) lookup = InternetAddress.lookup}) async {
+    final names = {
+      for (final p in profiles)
+        if (_isName(p.address) && !_knownAddresses.containsKey(p.address)) p.address,
+    }.take(300).toList();
+    for (var i = 0; i < names.length; i += 8) {
+      await Future.wait(names.skip(i).take(8).map((name) async {
+        try {
+          final found = await lookup(name).timeout(const Duration(seconds: 8));
+          if (found.isNotEmpty) _knownAddresses[name] = [for (final a in found) a.address];
+        } catch (_) {}
+      }));
+    }
+  }
 
   /// The servers' addresses, looked up while DNS still works normally, so
   /// the core never needs the tunnel to find its own servers. A name that
@@ -463,7 +751,7 @@ class DesktopVpnEngine implements VpnEngine {
     final kept = <V2rayProfile>[];
     final names = {
       for (final p in profiles)
-        if (ShareLinkParser.parseIpv4(p.address) == null && !p.address.contains(':')) p.address,
+        if (_isName(p.address)) p.address,
     };
     await Future.wait(names.map((name) async {
       try {
@@ -480,8 +768,7 @@ class DesktopVpnEngine implements VpnEngine {
       }
     }));
     for (final p in profiles) {
-      final literal = ShareLinkParser.parseIpv4(p.address) != null || p.address.contains(':');
-      if (literal || hosts.containsKey(p.address)) kept.add(p);
+      if (!_isName(p.address) || hosts.containsKey(p.address)) kept.add(p);
     }
     if (kept.isEmpty) {
       final name = profiles.first.address;
@@ -494,13 +781,13 @@ class DesktopVpnEngine implements VpnEngine {
 
   @override
   Future<bool> probe() async {
-    final port = _httpPort;
-    if (port == null || _instance == null || _instance!.hasExited) return false;
-    return probeThroughProxy('127.0.0.1:$port');
+    final live = _live;
+    if (live == null || live.instance.hasExited) return false;
+    return probeThroughProxy('127.0.0.1:${live.httpPort}');
   }
 
   @override
-  String? get activeOutboundTag => _instance?.lastOutboundTag;
+  String? get activeOutboundTag => _live?.instance.lastOutboundTag;
 
   static Future<bool> _linuxResolvedActive() async {
     try {
@@ -509,16 +796,6 @@ class DesktopVpnEngine implements VpnEngine {
       return active.stdout.toString().trim() == 'active' && tool.exitCode == 0;
     } catch (_) {
       return false;
-    }
-  }
-
-  static Future<void> _cleanOldTunnelDirs(Directory work) async {
-    await for (final e in work.list()) {
-      if (e is Directory && p.basename(e.path).startsWith('tunnel-') && File(p.join(e.path, 'exited')).existsSync()) {
-        try {
-          await e.delete(recursive: true);
-        } catch (_) {}
-      }
     }
   }
 
@@ -534,8 +811,8 @@ class DesktopVpnEngine implements VpnEngine {
   }
 
   Future<void> _onExit(XrayInstance instance) async {
-    if (_stopping || !identical(_instance, instance)) return;
-    _instance = null;
+    if (_stopping || _changing || !identical(_live?.instance, instance)) return;
+    _live = null;
     await _restoreProxy();
     await store.saveRecovery(null);
     final tail = instance.logTail;
@@ -545,13 +822,12 @@ class DesktopVpnEngine implements VpnEngine {
   @override
   Future<void> disconnect() async {
     _stopping = true;
-    _httpPort = null;
-    _tunnelInterface = null;
+    final live = _live;
+    _live = null;
     try {
       await _restoreProxy();
-      await _instance?.stop();
+      await live?.instance.stop();
     } finally {
-      _instance = null;
       _stopping = false;
       await store.saveRecovery(null);
     }
@@ -561,13 +837,27 @@ class DesktopVpnEngine implements VpnEngine {
   Future<void> recover() async {
     final record = await store.loadRecovery();
     if (record == null) return;
+    await _undo(record);
+    // It went down while one connection replaced another.
+    final previous = record['previous'];
+    if (previous is Map) await _undo(previous.cast<String, dynamic>());
+    await store.saveRecovery(null);
+  }
+
+  Future<void> _undo(Map<String, dynamic> record) async {
     // The helpers stop the core by themselves once IRNet is gone; make sure.
     if (record['macHelper'] == true && MacTunnelHelper.isInstalled) {
-      try {
-        await MacTunnelHelper().stopCore();
-      } catch (_) {}
+      for (final slot in TunnelSlot.values) {
+        try {
+          await MacTunnelHelper().stopCore(slot);
+        } catch (_) {}
+      }
     }
-    if (record['windowsTask'] == true) await WindowsTunnelTask().stopCore();
+    if (record['windowsTask'] == true) {
+      for (final slot in TunnelSlot.values) {
+        await WindowsTunnelTask().stopCore(slot);
+      }
+    }
     final tunnel = record['tunnelDir'] as String?;
     if (tunnel != null && Directory(tunnel).existsSync()) {
       // The privileged helper stops by itself once IRNet is gone; make sure.
@@ -587,7 +877,6 @@ class DesktopVpnEngine implements VpnEngine {
     }
     final pid = (record['pid'] as num?)?.toInt();
     if (pid != null && await _isOurCore(pid)) Process.killPid(pid);
-    await store.saveRecovery(null);
   }
 
   /// Guards against killing an unrelated process that reused the pid.
@@ -624,14 +913,17 @@ class _LazyAssetRunner implements XrayRunner {
 /// plugin, so its own requests go through the core's local HTTP inbound
 /// (password-protected, since any app could reach it).
 class AndroidVpnEngine implements VpnEngine {
-  AndroidVpnEngine(this.store);
+  AndroidVpnEngine(this.store, {@visibleForTesting FlutterV2ray? plugin}) : _plugin = plugin;
   final V2rayStore store;
 
   final _events = StreamController<EngineEvent>.broadcast();
   FlutterV2ray? _plugin;
-  Completer<bool>? _waitingForConnect;
+  _AndroidStart? _starting;
   bool _running = false;
   bool _initialized = false;
+
+  /// The running VPN is Android's VPN (Tunnel mode), not just the local proxy.
+  bool _tunnel = false;
 
   @override
   String? get unsupportedReason => null;
@@ -672,7 +964,9 @@ class AndroidVpnEngine implements VpnEngine {
           download: n(e['download']),
           state: '${e['state'] ?? 'DISCONNECTED'}',
         ),
-        revoked: e['revoked'] == true);
+        revoked: e['revoked'] == true,
+        session: e['session'] as String?,
+        refused: e['refused'] as String?);
   }
 
   Future<FlutterV2ray> _ensurePlugin() async {
@@ -692,21 +986,34 @@ class AndroidVpnEngine implements VpnEngine {
   }
 
   /// [revoked]: the plugin's onRevoke stopped the VPN (VpnStatusStream.kt).
-  void _onStatus(V2RayStatus status, {bool revoked = false}) {
+  /// [session] is the start the report is about, and [refused] the one the
+  /// running VPN couldn't change to.
+  void _onStatus(V2RayStatus status, {bool revoked = false, String? session, String? refused}) {
     final connected = status.state == 'CONNECTED';
+    final starting = _starting;
     if (connected) {
       _reports++;
       _watchSilence();
-      final waiting = _waitingForConnect;
-      if (waiting != null && !waiting.isCompleted) waiting.complete(true);
-      if (!_running && waiting == null) unawaited(_resume());
+      if (starting != null) {
+        // The VPN being changed keeps reporting until the new config runs:
+        // only its own session says that it does.
+        if (session == starting.session || (session == null && !starting.replace)) {
+          starting.end(_StartResult.connected);
+        } else if (refused == starting.session) {
+          starting.end(_StartResult.refused);
+        }
+      }
+      if (!_running && starting == null) unawaited(_resume(session));
       _events.add(EngineTraffic(
         uploadSpeed: status.uploadSpeed,
         downloadSpeed: status.downloadSpeed,
         uploaded: status.upload,
         downloaded: status.download,
       ));
-    } else if (status.state == 'DISCONNECTED' && _running && _waitingForConnect == null) {
+    } else if (status.state == 'DISCONNECTED' && starting != null && starting.replace) {
+      // The VPN that was to change is gone.
+      starting.end(revoked ? _StartResult.revoked : _StartResult.gone);
+    } else if (status.state == 'DISCONNECTED' && _running && starting == null) {
       _silence?.cancel();
       _running = false;
       unawaited(store.saveRecovery(null));
@@ -718,6 +1025,11 @@ class AndroidVpnEngine implements VpnEngine {
   /// process: it reports about every second while it runs.
   @visibleForTesting
   static Duration statusSilence = const Duration(seconds: 6);
+
+  /// How long a running VPN may take to change: its core stops and starts,
+  /// and starts again with the old config if the new one doesn't run.
+  @visibleForTesting
+  static Duration replaceTimeout = const Duration(seconds: 30);
   Timer? _silence;
 
   /// Status reports so far, to notice one that comes in during a check.
@@ -739,7 +1051,8 @@ class AndroidVpnEngine implements VpnEngine {
   }
 
   Future<void> _checkSilence() async {
-    if (!_running || _waitingForConnect != null) return;
+    final starting = _starting;
+    if (!_running || (starting != null && !starting.replace)) return;
     final reports = _reports;
     Map<String, Object?>? process;
     try {
@@ -749,11 +1062,15 @@ class AndroidVpnEngine implements VpnEngine {
       process = null;
     }
     // It reported meanwhile (which watches again), or IRNet stopped it.
-    if (!_running || _waitingForConnect != null || _reports != reports) return;
+    if (!_running || !identical(_starting, starting) || _reports != reports) return;
     if (process?['state'] != 'killed') {
       // Running, or it stopped the VPN itself first, and its own report of
       // why (another VPN app took over, say) is still on its way.
       _watchSilence();
+      return;
+    }
+    if (starting != null) {
+      starting.end(_StartResult.gone);
       return;
     }
     _running = false;
@@ -771,13 +1088,18 @@ class AndroidVpnEngine implements VpnEngine {
       };
 
   /// The VPN service outlives the UI; pick it back up after a restart.
-  Future<void> _resume() async {
-    final record = await store.loadRecovery();
+  Future<void> _resume(String? session) async {
+    var record = await store.loadRecovery();
+    // IRNet went away while the VPN was changing: the change went through
+    // when the VPN reports its session.
+    final next = record?['next'];
+    if (next is Map && session != null && next['session'] == session) record = next.cast<String, dynamic>();
     final id = record?['profileId'] as String?;
     final proxy = record?['httpProxy'] as String?;
     if (id == null || proxy == null || _running) return;
     final udp = record?['udpProxy'] as String?;
     _running = true;
+    _tunnel = udp != null && udp.isNotEmpty;
     _since = DateTime.now();
     _events.add(EngineResumed(
         id, EngineSession(httpProxy: proxy, udpProxy: udp == null || udp.isEmpty ? null : udp, systemProxy: true)));
@@ -838,7 +1160,23 @@ class AndroidVpnEngine implements VpnEngine {
   }
 
   @override
+  Future<void> lookUpAhead(List<V2rayProfile> profiles) async {
+    // Elsewhere IRNet and the core are outside the VPN, and so are lookups.
+    if (_running && _xrayTun) await DesktopVpnEngine.rememberAddresses(profiles);
+  }
+
+  @override
   Future<EngineSession> connect(List<V2rayProfile> profiles, ConnectOptions options) async {
+    try {
+      return await _connect(profiles, options);
+    } catch (e) {
+      // Whatever it was, it happened before the running VPN was touched.
+      if (_running && e is! VpnChangeFailed) throw VpnChangeFailed(e is VpnException ? e.message : '$e');
+      rethrow;
+    }
+  }
+
+  Future<EngineSession> _connect(List<V2rayProfile> profiles, ConnectOptions options) async {
     final profile = profiles.first;
     final bypassLan = options.bypassLan;
     final rules = options.rules;
@@ -847,7 +1185,10 @@ class AndroidVpnEngine implements VpnEngine {
     if (tunnel && !await plugin.requestPermission()) {
       throw const VpnException('Android\'s VPN permission was not granted');
     }
-    if (_running) await disconnect();
+    // Tunnel to Tunnel, the running VPN takes the new config over without
+    // going down. Any other change involves Proxy mode, where Android has no
+    // VPN to keep up.
+    if (_running && !(tunnel && _tunnel)) await disconnect();
 
     final socks = await LocalPorts.pick(10808);
     final http = await LocalPorts.pick(10809, avoid: {socks});
@@ -899,36 +1240,81 @@ class AndroidVpnEngine implements VpnEngine {
     ];
     final routes = excluded.isEmpty ? null : XrayConfigBuilder.ipv4RoutesExcluding(excluded);
 
-    final waiting = _waitingForConnect = Completer<bool>();
-    _since = DateTime.now();
-    try {
-      await plugin.startV2Ray(
-        remark: profiles.length > 1 ? 'Auto (${profiles.length} servers)' : profile.name,
-        config: XrayConfigBuilder.encode(config),
-        bypassSubnets: tunnel ? routes : null,
-        blockedApps: blockedApps,
-        allowedApps: allowedApps,
-        // Proxy mode: only the local proxy runs; apps use it if set to.
-        proxyOnly: !tunnel,
-        notificationDisconnectButtonName: 'Disconnect',
-      );
-      final ok = await waiting.future.timeout(const Duration(seconds: 20), onTimeout: () => false);
-      if (!ok) {
-        await plugin.stopV2Ray();
-        throw const VpnException('The VPN didn\'t come up. The server may be unreachable or the config wrong.');
-      }
-    } finally {
-      _waitingForConnect = null;
-    }
-    _running = true;
-    _watchSilence();
-    _xrayTun = xrayTun;
     final httpProxy = 'irnet:$pass@127.0.0.1:$http';
     // The apps' UDP reaches Xray's SOCKS inbound through tun2socks; IRNet's
     // UDP probes go the same way (Tunnel mode only: in Proxy mode the apps'
     // UDP doesn't use the VPN at all).
     final udpProxy = tunnel ? '127.0.0.1:$socks' : null;
-    await store.saveRecovery({'profileId': profile.id, 'httpProxy': httpProxy, 'udpProxy': udpProxy});
+
+    Future<_StartResult> start({required bool replace}) async {
+      final starting = _starting = _AndroidStart('${DateTime.now().microsecondsSinceEpoch}', replace: replace);
+      final record = {
+        'profileId': profile.id,
+        'httpProxy': httpProxy,
+        'udpProxy': udpProxy,
+        'session': starting.session,
+      };
+      final previous = replace ? await store.loadRecovery() : null;
+      if (previous != null) await store.saveRecovery({...previous, 'next': record});
+      if (!replace) _since = DateTime.now();
+      try {
+        await plugin.startV2Ray(
+          remark: profiles.length > 1 ? 'Auto (${profiles.length} servers)' : profile.name,
+          config: XrayConfigBuilder.encode(config),
+          bypassSubnets: tunnel ? routes : null,
+          blockedApps: blockedApps,
+          allowedApps: allowedApps,
+          // Proxy mode: only the local proxy runs; apps use it if set to.
+          proxyOnly: !tunnel,
+          session: starting.session,
+          replace: replace,
+          notificationDisconnectButtonName: 'Disconnect',
+        );
+        final result = await starting.result.timeout(replace ? replaceTimeout : const Duration(seconds: 20),
+            onTimeout: () => _StartResult.timedOut);
+        if (result == _StartResult.connected) {
+          await store.saveRecovery(record);
+        } else if (previous != null) {
+          await store.saveRecovery(previous);
+        }
+        return result;
+      } finally {
+        _starting = null;
+      }
+    }
+
+    var result = _running ? await start(replace: true) : null;
+    switch (result) {
+      case _StartResult.refused:
+        throw const VpnChangeFailed('The VPN core didn\'t start with it.');
+      case _StartResult.revoked:
+        _running = false;
+        _silence?.cancel();
+        await store.saveRecovery(null);
+        throw const VpnRevoked('Android turned the VPN off: another VPN app took over, or it was turned off in the '
+            'system settings.');
+      case _StartResult.gone:
+        // It had stopped by itself, so there was nothing to keep up.
+        _running = false;
+        result = null;
+      case _StartResult.timedOut:
+        // The VPN's process hangs: only a restart helps.
+        await disconnect();
+        result = null;
+      case _StartResult.connected:
+      case null:
+    }
+    result ??= await start(replace: false);
+    if (result != _StartResult.connected) {
+      _silence?.cancel();
+      await store.saveRecovery(null);
+      await plugin.stopV2Ray();
+      throw const VpnException('The VPN didn\'t come up. The server may be unreachable or the config wrong.');
+    }
+    _running = true;
+    _tunnel = tunnel;
+    _watchSilence();
+    _xrayTun = xrayTun;
     // What the Quick Settings tile starts when the app isn't running
     // (VpnTileService.kt): this connection, exactly.
     await store.saveQuickConnect({
@@ -968,6 +1354,26 @@ class AndroidVpnEngine implements VpnEngine {
     } catch (e) {
       debugPrint('V2Ray: plugin init failed: $e');
     }
+  }
+}
+
+enum _StartResult { connected, refused, gone, revoked, timedOut }
+
+/// A start (or a running VPN's change) AndroidVpnEngine waits for.
+class _AndroidStart {
+  _AndroidStart(this.session, {required this.replace});
+
+  /// Names it in the VPN service's reports.
+  final String session;
+
+  /// It changes the VPN that is running.
+  final bool replace;
+
+  final _result = Completer<_StartResult>();
+  Future<_StartResult> get result => _result.future;
+
+  void end(_StartResult result) {
+    if (!_result.isCompleted) _result.complete(result);
   }
 }
 
