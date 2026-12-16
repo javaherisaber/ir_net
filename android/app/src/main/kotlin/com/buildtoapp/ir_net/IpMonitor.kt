@@ -73,6 +73,12 @@ object IpMonitor {
     private var running = false
     private var again = false
     private var failures = 0
+
+    /**
+     * Goes up when the network, the VPN or its proxy changes. The answer to a
+     * lookup started before that is about the old route.
+     */
+    private var route = 0
     private var networkKey: String? = null
     private var networkChangedAt = 0L
     private var vpnConnected = false
@@ -272,7 +278,6 @@ object IpMonitor {
             showOffline()
             return
         }
-        running = true
         again = false
         // IRNet's VPN is up but the app hasn't said which proxy (it may not be
         // running): use the one it saved for picking the VPN back up.
@@ -285,15 +290,22 @@ object IpMonitor {
             return
         }
         val token = shieldToken.takeIf { via != null && via == proxy }
+        val asked = route
+        running = true
         executor.execute {
             val outcome = lookup.run(via)
-            main.post { finish(outcome, via, token) }
+            main.post { finish(outcome, via, token, asked) }
         }
     }
 
-    private fun finish(outcome: LookupOutcome, via: LookupProxy?, token: String?) {
+    private fun finish(outcome: LookupOutcome, via: LookupProxy?, token: String?, asked: Int) {
         running = false
         val ctx = app ?: return
+        if (asked != route) {
+            again = false
+            request(300)
+            return
+        }
         when (outcome) {
             is LookupOutcome.Found -> {
                 failures = 0
@@ -357,6 +369,7 @@ object IpMonitor {
         if (p == proxy) return
         if (p != null) refused = null
         proxy = p
+        route++
         shieldToken = null
         // A different route: an earlier answer no longer counts.
         lastAt = 0
@@ -474,6 +487,7 @@ object IpMonitor {
 
     private fun changed(offline: Boolean) {
         networkChangedAt = SystemClock.elapsedRealtime()
+        route++
         lastAt = 0
         failures = 0
         main.removeCallbacks(confirm)

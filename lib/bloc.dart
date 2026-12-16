@@ -100,7 +100,7 @@ class AppBloc with AppSystemTray {
       );
 
   /// The V2Ray VPN.
-  V2rayBloc get v2ray => _v2ray ??= V2rayBloc(onConnectionChanged: _onVpnChanged);
+  V2rayBloc get v2ray => _v2ray ??= V2rayBloc(onConnectionChanged: onVpnChanged);
 
   @visibleForTesting
   set v2ray(V2rayBloc value) => _v2ray = value;
@@ -190,6 +190,22 @@ class AppBloc with AppSystemTray {
   @visibleForTesting
   http.Client Function() kerioClient = http.Client.new;
 
+  /// Creates the client for the public IP lookup; tests swap in a fake.
+  @visibleForTesting
+  late http.Client Function() ipLookupClient = () => _client;
+
+  /// Lookups are numbered as they start, and can finish out of order or after
+  /// the route has changed (one asked for before the VPN connected, say). An
+  /// answer to lookup [_ipLookupSettled] or an earlier one is out of date.
+  int _ipLookupsStarted = 0;
+  int _ipLookupSettled = 0;
+
+  /// Lookups that failed in a row.
+  int _ipLookupFailures = 0;
+
+  /// The last address found, also once it's no longer shown.
+  String? _lastPublicIp;
+
   void onLeakInputChanged(String value) {
     _leakInput = value;
   }
@@ -230,7 +246,9 @@ class AppBloc with AppSystemTray {
   }
 
   /// Re-checks IP, leaks and ping right after the VPN connects or drops.
-  void _onVpnChanged() {
+  @visibleForTesting
+  void onVpnChanged() {
+    _onRouteChanged();
     quality.onNetworkChanged();
     _handleRefresh();
   }
@@ -254,6 +272,8 @@ class AppBloc with AppSystemTray {
           final token = data.remove('shieldToken') as String?;
           _applyIpLookup(data, shieldToken: token);
         } else {
+          // Offline, or it gave up after a few tries.
+          _forgetIpLookup();
           _checkNetworkConnectivity();
         }
       } else if (call.method == 'onExitRequested') {
@@ -284,6 +304,7 @@ class AppBloc with AppSystemTray {
   Future<void> _onWake() async {
     final paused = _asleep;
     _asleep = false;
+    _onRouteChanged(); // it may have woken up somewhere else
     shield.setSleeping(false);
     quality.onWake();
     v2ray.onNetworkChanged();
@@ -386,23 +407,28 @@ class AppBloc with AppSystemTray {
   }
 
   void _subscribeConnectivityChange() {
-    Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> result) async {
-      if (_asleep) return; // network blips while asleep; the wake refreshes everything
-      final online = !result.contains(ConnectivityResult.none);
-      shield.setOnline(online);
-      if (online) shield.networkChanged();
-      quality.onNetworkChanged();
-      v2ray.onNetworkChanged();
-      if (result.contains(ConnectivityResult.none)) {
-        setSystemTrayStatusToOffline();
-      } else {
-        await _checkProxySettings();
-        _checkIpLocation();
-        _checkServices(Duration.zero);
-        _verifyLeakedSites();
-        unawaited(speed.checkPing());
-      }
-    });
+    Connectivity().onConnectivityChanged.listen(onConnectivityChanged);
+  }
+
+  @visibleForTesting
+  Future<void> onConnectivityChanged(List<ConnectivityResult> result) async {
+    if (_asleep) return; // network blips while asleep; the wake refreshes everything
+    _onRouteChanged();
+    final online = !result.contains(ConnectivityResult.none);
+    shield.setOnline(online);
+    if (online) shield.networkChanged();
+    quality.onNetworkChanged();
+    v2ray.onNetworkChanged();
+    if (result.contains(ConnectivityResult.none)) {
+      unawaited(_refreshLocalNetwork());
+      setSystemTrayStatusToOffline();
+    } else {
+      await _checkProxySettings();
+      _checkIpLocation();
+      _checkServices(Duration.zero);
+      _verifyLeakedSites();
+      unawaited(speed.checkPing());
+    }
   }
 
   void _runIpCheckInfinitely() async {
@@ -485,28 +511,46 @@ class AppBloc with AppSystemTray {
   /// (Android reuses one under 15 s old for the periodic check).
   Future<void> _checkIpLocation({bool force = true}) async {
     if (!kIsWeb && Platform.isAndroid) return _requestAndroidIpLookup(force: force);
+    final lookup = ++_ipLookupsStarted;
     final shieldToken = shield.lookupTokenFor(_effectiveProxy);
-    http.Response response;
+    const timeout = Duration(seconds: 10);
+    final Map json;
     try {
-      final ipv4 = (await _client.get(Uri.parse("https://api.ipify.org"))).body;
+      final ipv4 = (await ipLookupClient().get(Uri.parse("https://api.ipify.org")).timeout(timeout)).body;
       final uri = Uri.parse('http://ip-api.com/json/$ipv4?fields=8923');
-      response = await _client.get(uri).timeout(const Duration(seconds: 10));
-    } on TimeoutException {
-      _checkNetworkConnectivity();
-      return;
-    } on SocketException catch (ex) {
+      final answer = jsonDecode((await ipLookupClient().get(uri).timeout(timeout)).body);
+      if (answer is! Map) throw const FormatException('No location in the answer');
+      json = answer;
+    } on Exception catch (ex) {
+      if (lookup <= _ipLookupSettled) return;
       _checkNetworkRefuseException(ex);
-      return;
-    } on Exception {
+      // One miss is a hiccup; after a second, nobody knows where this comes out.
+      if (++_ipLookupFailures >= 2) _forgetIpLookup();
       _checkNetworkConnectivity();
       return;
     }
-    _applyIpLookup(jsonDecode(response.body), shieldToken: shieldToken);
+    if (lookup <= _ipLookupSettled) return;
+    _ipLookupSettled = lookup;
+    _ipLookupFailures = 0;
+    _applyIpLookup(json, shieldToken: shieldToken);
+  }
+
+  /// The network, the VPN or the proxy changed: the address and location on
+  /// screen are the old route's, and so are the answers still on their way.
+  void _onRouteChanged() {
+    _ipLookupSettled = _ipLookupsStarted;
+    _ipLookupFailures = 0;
+    _forgetIpLookup();
+  }
+
+  /// Shows no address or location until a lookup finds one.
+  void _forgetIpLookup() {
+    if (_ipLookupResult.valueOrNull != null) _ipLookupResult.value = null;
   }
 
   void _applyIpLookup(dynamic json, {required String? shieldToken}) {
-    final previous = _ipLookupResult.valueOrNull;
-    final previousIp = previous is Map ? previous['query'] : null;
+    final previousIp = _lastPublicIp;
+    if (json is Map && json['query'] is String) _lastPublicIp = json['query'];
     final lat = json['lat'], lon = json['lon'];
     if (lat is num && lon is num) {
       _latLng.sink.add(LatLng(lat.toDouble(), lon.toDouble()));
@@ -546,6 +590,7 @@ class AppBloc with AppSystemTray {
   }
 
   final _localNetworkReader = LocalNetworkReader();
+  int _localNetworkReads = 0;
 
   // ───────────────────────────── updates ─────────────────────────────
 
@@ -606,9 +651,11 @@ class AppBloc with AppSystemTray {
 
   /// DNS servers and local interfaces (Connection section), every platform.
   Future<void> _refreshLocalNetwork() async {
+    final read = ++_localNetworkReads;
     try {
       final result = await _localNetworkReader.read();
-      if (result != null) _localNetwork.value = result;
+      // A slower, earlier read doesn't replace a later one.
+      if (result != null && read == _localNetworkReads) _localNetwork.value = result;
     } catch (e) {
       debugPrint('Local network info failed: $e');
     }
@@ -619,11 +666,14 @@ class AppBloc with AppSystemTray {
     unawaited(_refreshLocalNetwork());
     if (!Platform.isWindows) return;
     final proxyResult = await AppCmd.getProxySettings();
+    final previous = _effectiveProxy;
     if (proxyResult.proxyEnabled) {
       _proxyServer = proxyResult.proxyServer;
     } else {
       _proxyServer = null;
     }
+    // Another VPN app turned the system proxy on or off: no network event.
+    if (_effectiveProxy != previous) _onRouteChanged();
   }
 
   void _checkKerioBalance() async {
