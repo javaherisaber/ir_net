@@ -45,7 +45,8 @@ import java.util.concurrent.TimeUnit
  * off without the app (Quick Settings, its notification, another VPN app
  * taking over) is followed too. While it runs it also answers the local
  * network's "where is share X?" ([DISCOVERY_PORT]); pairing itself happens
- * in the app, while its code is on screen.
+ * in the app, while its code is on screen. When the app asks, it also keeps
+ * a hotspot of its own up for the other devices ([ShareHotspot]).
  */
 class VpnShareService : Service() {
     companion object {
@@ -60,7 +61,8 @@ class VpnShareService : Service() {
 
         private const val NOTIFICATION_ID = 7302
         private const val CHANNEL_ID = "irnet_vpn_share"
-        const val DISCOVERY_PORT = 51831
+        /** The same as lib/v2ray/share (ShareNet.discoveryPort). */
+        const val DISCOVERY_PORT = 17831
 
         /** The VPN service reports every second while connected; silence this long means it's gone. */
         private const val VPN_SILENCE_MS = 5_000L
@@ -125,9 +127,21 @@ class VpnShareService : Service() {
             } catch (_: Exception) {
                 JSONObject()
             }
-            val out = mutableMapOf<String, Any?>()
-            for (key in json.keys()) out[key] = json.opt(key).takeUnless { it == JSONObject.NULL }
+            val out = plainMap(json)
             out["running"] = isRunning(context)
+            return out
+        }
+
+        /** [json] as values a Flutter channel can carry (nested objects as maps). */
+        fun plainMap(json: JSONObject): MutableMap<String, Any?> {
+            val out = mutableMapOf<String, Any?>()
+            for (key in json.keys()) {
+                out[key] = when (val v = json.opt(key)) {
+                    JSONObject.NULL -> null
+                    is JSONObject -> plainMap(v)
+                    else -> v
+                }
+            }
             return out
         }
 
@@ -172,6 +186,9 @@ class VpnShareService : Service() {
         val textOn: String = json.optString("textOn", "")
         val textOff: String = json.optString("textOff", "")
         val stopLabel: String = json.optString("stopLabel", "Stop sharing")
+
+        /** Turn on IRNet's own hotspot (Android's local-only hotspot) for the other devices. */
+        val hotspot: Boolean = json.optBoolean("hotspot")
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -204,6 +221,7 @@ class VpnShareService : Service() {
     private var error: String? = null
     private var stoppedByUser = false
     private var responder: Responder? = null
+    private val ownHotspot by lazy { ShareHotspot(this) { publish() } }
 
     private val settle = Runnable {
         if (observed != vpnOn) {
@@ -293,6 +311,7 @@ class VpnShareService : Service() {
             lastVpnReport = if (s.vpnOn) now else 0L
         }
         if (responder == null) responder = Responder().also { it.start() }
+        if (s.hotspot) ownHotspot.ensure() else ownHotspot.stop()
         applyCore()
     }
 
@@ -325,6 +344,7 @@ class VpnShareService : Service() {
     private fun finish(byUser: Boolean) {
         stoppedByUser = byUser
         spec = null
+        ownHotspot.stop()
         specFile(this).delete()
         writeStatus(this, JSONObject().put("running", false).put("stoppedByUser", byUser))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -338,6 +358,7 @@ class VpnShareService : Service() {
 
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
+        ownHotspot.stop()
         try {
             unregisterReceiver(vpnStatus)
         } catch (_: Exception) {
@@ -373,6 +394,8 @@ class VpnShareService : Service() {
                 .put("error", error ?: JSONObject.NULL)
                 .put("stoppedByUser", stoppedByUser)
                 .put("hostId", s.hostId)
+                // Its name and password, for the pairing QR code.
+                .put("hotspot", ownHotspot.state)
         )
         val manager = getSystemService(NotificationManager::class.java)
         manager?.notify(NOTIFICATION_ID, notification())

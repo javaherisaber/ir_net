@@ -15,7 +15,13 @@ class FakeEngine implements VpnEngine {
   final connects = <FakeConnect>[];
   VpnMode defaultModeValue = VpnMode.proxy;
   int disconnects = 0;
+  int cancels = 0;
   Object? failWith;
+
+  /// Set: the next connect waits for it, as for a hotspot to join.
+  /// [cancelConnect] ends the wait.
+  Completer<void>? hold;
+  Completer<void>? _held;
 
   /// Every [connect] call, failed ones included.
   int attempts = 0;
@@ -52,6 +58,11 @@ class FakeEngine implements VpnEngine {
   @override
   Future<EngineSession> connect(List<V2rayProfile> profiles, ConnectOptions options) async {
     attempts++;
+    if (hold != null) {
+      _held = hold;
+      hold = null;
+      await _held!.future.whenComplete(() => _held = null);
+    }
     if (failWith != null) throw failWith!;
     connects.add(FakeConnect(profiles, options));
     return EngineSession(httpProxy: options.mode == VpnMode.tunnel ? null : '127.0.0.1:10809', systemProxy: true);
@@ -61,6 +72,13 @@ class FakeEngine implements VpnEngine {
   Future<bool> probe() async {
     probes++;
     return probeResult();
+  }
+
+  @override
+  void cancelConnect() {
+    cancels++;
+    final waiting = _held;
+    if (waiting != null && !waiting.isCompleted) waiting.completeError(const VpnException('cancelled'));
   }
 
   @override

@@ -38,11 +38,14 @@ public class V2rayController {
                     if (intent == null) return;
                     Object state = intent.getSerializableExtra("STATE");
                     if (state instanceof AppConfigs.V2RAY_STATES) {
-                        String serviceMode = intent.getStringExtra("SERVICE_MODE");
-                        if (!V2rayConnectionCoordinator.acceptsStatusFrom(serviceMode)) return;
+                        if (!V2rayConnectionCoordinator.acceptsStatus(intent)) {
+                            V2rayConnectionCoordinator.onOldStatus(receiverContext,
+                                    (AppConfigs.V2RAY_STATES) state, intent);
+                            return;
+                        }
                         AppConfigs.V2RAY_STATE = (AppConfigs.V2RAY_STATES) state;
-                        V2rayConnectionCoordinator.onConnectionState(
-                                (AppConfigs.V2RAY_STATES) state, serviceMode);
+                        V2rayConnectionCoordinator.onStatus(
+                                (AppConfigs.V2RAY_STATES) state, intent);
                     }
                 }
             };

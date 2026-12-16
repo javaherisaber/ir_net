@@ -26,4 +26,6 @@ public class V2rayConfig implements Serializable {
      * any VPN that excludes or allows apps by package.
      */
     public boolean XRAY_TUN = false;
+    /** IRNet patch 7: the session this starts (V2raySession). */
+    public long SESSION = 0;
 }

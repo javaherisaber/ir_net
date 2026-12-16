@@ -1,7 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ir_net/v2ray/models.dart';
+import 'package:ir_net/v2ray/share/share_config.dart';
+import 'package:ir_net/v2ray/share/wg_keys.dart';
+import 'package:ir_net/v2ray/share_link.dart';
 import 'package:ir_net/v2ray/v2ray_store.dart';
 import 'package:ir_net/v2ray/vpn_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,7 +32,7 @@ void main() {
   late AndroidVpnEngine engine;
   late List<EngineEvent> events;
 
-  void report(String state, {bool revoked = false}) => sink.success({
+  void report(String state, {bool revoked = false, bool joining = false, String? stopError}) => sink.success({
         'state': state,
         'duration': '00:00:01',
         'uploadSpeed': 0,
@@ -35,7 +40,21 @@ void main() {
         'upload': 0,
         'download': 0,
         'revoked': revoked,
+        'joining': joining,
+        'stopError': stopError,
       });
+
+  /// A config for a VPN shared over the sharing phone's own hotspot.
+  V2rayProfile shared(String hostId) => ShareLinkParser.parse(ShareConfig.clientLink(
+        privateKey: WgKeys.generate().privateKey,
+        hostId: hostId,
+        hostName: 'Galaxy J7',
+        address: '10.250.77.3',
+        endpointHost: '192.168.43.1',
+        port: 17820,
+        hotspot: true,
+        wifi: const ShareWifi(ssid: 'AndroidShare_5521', pass: 'q7w8e9r0t1'),
+      ));
 
   Future<void> wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
 
@@ -153,6 +172,86 @@ void main() {
     await wait(120);
     expect(asked, isNotEmpty);
     expect(stops(), isEmpty);
+  });
+
+  test('a VPN that stopped for good says why, so the app leaves it off', () async {
+    const why = 'Can\'t reach the sharing device\'s hotspot “AndroidShare_5521”. If sharing is still on there, scan '
+        'its code again.';
+    report('DISCONNECTED', stopError: why);
+    await wait(10);
+    final stopped = stops().single;
+    expect(stopped.lasting, isTrue);
+    expect(stopped.revoked, isFalse);
+    expect(stopped.error, why);
+  });
+
+  test('a share over its phone\'s own hotspot goes to the VPN marked for it, and a connect it gives up says why',
+      () async {
+    final started = <Map<Object?, Object?>>[];
+    messenger.setMockMethodCallHandler(pluginChannel, (call) async {
+      if (call.method == 'startV2Ray') {
+        started.add(call.arguments as Map);
+        // The relay can't reach the hotspot and stops the VPN.
+        scheduleMicrotask(() => report('DISCONNECTED', stopError: 'Wi-Fi is off. Turn it on to reach the sharing '
+            'device\'s hotspot.'));
+      }
+      return null;
+    });
+    final host = WgKeys.generate().publicKey;
+    await expectLater(
+        engine.connect([shared(host)], const ConnectOptions(mode: VpnMode.proxy)),
+        throwsA(isA<VpnException>()
+            .having((e) => e.message, 'message', 'Wi-Fi is off. Turn it on to reach the sharing device\'s hotspot.')
+            .having((e) => e.lasting, 'lasting', isTrue)));
+    final config = jsonDecode(started.single['config'] as String) as Map<String, dynamic>;
+    final mark = config[ShareConfig.hotspotRelayKey] as Map;
+    expect((mark['ssid'], mark['pass'], mark['security']), ('AndroidShare_5521', 'q7w8e9r0t1', 'wpa2'));
+    final wg = (config['outbounds'] as List).cast<Map>().singleWhere((o) => o['protocol'] == 'wireguard');
+    expect(mark['tag'], wg['tag']);
+    expect(stops(), isEmpty, reason: 'the connect failed; nothing was running to stop');
+  });
+
+  test('a VPN still joining its hotspot isn\'t connected yet', () async {
+    var stopCalls = 0;
+    messenger.setMockMethodCallHandler(pluginChannel, (call) async {
+      if (call.method == 'stopV2Ray') stopCalls++;
+      return null;
+    });
+    final profile = shared(WgKeys.generate().publicKey);
+    var done = false;
+    final connecting = engine.connect([profile], const ConnectOptions(mode: VpnMode.proxy)).whenComplete(() => done = true);
+    await wait(20);
+    report('CONNECTED', joining: true);
+    await wait(20);
+    expect(done, isFalse, reason: 'it runs, but nothing gets through');
+    report('CONNECTED');
+    await connecting;
+
+    // Cancelled while it joins: no waiting for the hotspot to be given up.
+    stopCalls = 0;
+    final cancelled = engine.connect([profile], const ConnectOptions(mode: VpnMode.proxy));
+    final failed = expectLater(cancelled, throwsA(isA<VpnException>().having((e) => e.lasting, 'lasting', isFalse)));
+    await wait(20);
+    report('CONNECTED', joining: true);
+    await wait(10);
+    engine.cancelConnect();
+    await failed.timeout(const Duration(seconds: 1));
+    expect(stopCalls, 2, reason: 'the VPN before, then this one');
+    engine.cancelConnect(); // nothing to cancel
+  });
+
+  test('IRNet restarted while the VPN joins its hotspot picks it up once it\'s on it', () async {
+    final again = AndroidVpnEngine(store);
+    final seen = <EngineEvent>[];
+    again.events.listen(seen.add);
+    await again.recover();
+    report('CONNECTED', joining: true);
+    await wait(10);
+    expect(seen.whereType<EngineResumed>(), isEmpty);
+    report('CONNECTED');
+    await wait(10);
+    expect(seen.whereType<EngineResumed>(), hasLength(1));
+    await again.disconnect();
   });
 
   test('the error says what Android said', () {

@@ -132,6 +132,11 @@ class ShareConfig {
   static const linkHostParam = 'irnetshare';
   static const linkHotspotParam = 'irnethotspot';
 
+  /// The sharing device's own hotspot a share was paired over (ShareWifi).
+  static const linkWifiParam = 'irnetwifi';
+  static const linkWifiPassParam = 'irnetwifipass';
+  static const linkWifiSecurityParam = 'irnetwifisec';
+
   /// The comment a QR config carries for IRNet ("# IRNet share = <id> [hotspot]");
   /// WireGuard apps skip comments.
   static const confMarker = 'IRNet share';
@@ -145,6 +150,7 @@ class ShareConfig {
     required String endpointHost,
     required int port,
     required bool hotspot,
+    ShareWifi? wifi,
   }) {
     final host = endpointHost.contains(':') ? '[$endpointHost]' : endpointHost;
     final query = {
@@ -154,6 +160,11 @@ class ShareConfig {
       'keepalive': '${ShareNet.keepAlive}',
       linkHostParam: hostId,
       if (hotspot) linkHotspotParam: '1',
+      if (wifi != null) ...{
+        linkWifiParam: wifi.ssid,
+        if (wifi.pass.isNotEmpty) linkWifiPassParam: wifi.pass,
+        if (wifi.security != 'wpa2') linkWifiSecurityParam: wifi.security,
+      },
     }.entries.map((e) => '${e.key}=${Uri.encodeComponent(e.value)}').join('&');
     return 'wireguard://${Uri.encodeComponent(privateKey)}@$host:$port?$query'
         '#${Uri.encodeComponent(shareName(hostName))}';
@@ -190,6 +201,40 @@ class ShareConfig {
   }
 
   static String shareName(String hostName) => 'Shared from ${hostName.trim().isEmpty ? 'another device' : hostName.trim()}';
+
+  /// The top-level key that marks an Android VPN config for a share over the
+  /// sharing device's own hotspot (flutter_v2ray patch 6, ShareWifiRelay).
+  static const hotspotRelayKey = 'irnetShareWifi';
+
+  /// Marks [config] (Android) so the VPN joins [share]'s hotspot and sends
+  /// the WireGuard outbound for [hostId] over it only: the hotspot has no
+  /// internet, so Android wouldn't route anything through it by itself.
+  /// Returns whether an outbound was found.
+  static bool markHotspotRelay(Map<String, dynamic> config, {required String hostId, required ShareWifi wifi}) {
+    final outbounds = config['outbounds'];
+    if (outbounds is! List) return false;
+    for (final o in outbounds) {
+      if (o is! Map || o['protocol'] != 'wireguard') continue;
+      final peers = (o['settings'] as Map?)?['peers'];
+      if (peers is! List || peers.isEmpty || (peers.first as Map?)?['publicKey'] != hostId) continue;
+      final tag = o['tag'];
+      if (tag is! String || tag.isEmpty) continue;
+      // The relay is on loopback, which no interface reaches. Xray TUN
+      // mode's config binds every outbound to a placeholder until the VPN
+      // service sets the network's, and it never does for this one: left
+      // on, Xray sends the share nothing.
+      final sockopt = (o['streamSettings'] as Map?)?['sockopt'];
+      if (sockopt is Map && sockopt.containsKey('interface')) sockopt.remove('interface');
+      config[hotspotRelayKey] = {
+        'tag': tag,
+        'ssid': wifi.ssid,
+        'pass': wifi.pass,
+        'security': wifi.security,
+      };
+      return true;
+    }
+    return false;
+  }
 
   /// Whether [link] is a share's config (for the UI).
   static bool isShareLink(String link) => link.startsWith('wireguard://') && link.contains('$linkHostParam=');

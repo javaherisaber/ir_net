@@ -6,7 +6,7 @@ import 'geo_assets.dart';
 import 'share/share_models.dart';
 
 export 'geo_assets.dart' show GeoAsset, GeoKind;
-export 'share/share_models.dart' show ShareTarget;
+export 'share/share_models.dart' show ShareTarget, ShareWifi;
 
 enum V2rayProtocol {
   vless('VLESS'),

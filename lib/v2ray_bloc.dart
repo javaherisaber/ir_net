@@ -279,7 +279,7 @@ class V2rayBloc {
 
   void _onEngineEvent(EngineEvent event) {
     switch (event) {
-      case EngineStopped(:final error, :final revoked):
+      case EngineStopped(:final error, :final revoked, :final lasting):
         final c = value.connection;
         if (c.phase == ConnectionPhase.disconnected || c.phase == ConnectionPhase.disconnecting) return;
         if (c.phase == ConnectionPhase.connecting) {
@@ -290,7 +290,9 @@ class V2rayBloc {
         // Already down (a failed connect): nothing changes.
         if (!c.isConnected && !c.reconnecting) return;
         _stopWatching();
-        if (!revoked && value.settings.autoReconnect && c.profileId != null) {
+        // A lasting stop (a shared VPN's hotspot is gone) can't come back by
+        // reconnecting: retrying would only bring up Android's search for it.
+        if (!revoked && !lasting && value.settings.autoReconnect && c.profileId != null) {
           _coreStopped(c, error);
           return;
         }
@@ -916,7 +918,10 @@ class V2rayBloc {
   String autoName(String groupId) =>
       'Auto · ${groupId == manualGroup ? 'My configs' : (value.subscriptionById(groupId)?.title ?? 'Subscription')}';
 
-  Future<void> connect([String? id]) => _connect(id);
+  Future<void> connect([String? id]) {
+    engine.cancelConnect(); // one in progress, which this replaces
+    return _connect(id);
+  }
 
   /// [auto]: a reconnect attempt (see [_retry]), which keeps the connection
   /// marked as reconnecting; a connect by the user ends the reconnect.
@@ -1016,7 +1021,9 @@ class V2rayBloc {
           _startWatching();
           _logConnect(mode, auto: group != null, reconnect: auto, ok: true);
         } catch (e) {
-          _fail(targetId, targetName, e is VpnException ? e.message : e.toString(), reconnecting: still(), mode: mode);
+          final lasting = e is VpnException && e.lasting;
+          _fail(targetId, targetName, e is VpnException ? e.message : e.toString(),
+              reconnecting: still() && !lasting, gaveUp: auto && lasting, mode: mode);
           // A reconnect that keeps failing tries every minute: count it once.
           if (!auto || _restarts <= 1) _logConnect(mode, auto: group != null, reconnect: auto, ok: false);
         }
@@ -1055,31 +1062,36 @@ class V2rayBloc {
     }
   }
 
-  Future<void> disconnect() => _serial(() async {
-        _endReconnecting();
-        _stopWatching();
-        if (value.connection.phase == ConnectionPhase.disconnected) return;
-        final c = value.connection;
-        _emit(value.copyWith(
-          connection: V2rayConnection(
-              phase: ConnectionPhase.disconnecting, profileId: c.profileId, profileName: c.profileName),
-        ));
-        try {
-          await engine.disconnect();
-        } catch (e) {
-          debugPrint('V2Ray: disconnect failed: $e');
-        }
-        final since = c.since;
-        if (c.isConnected) {
-          Analytics.event('vpn_disconnect', {
-            if (c.mode != null) 'mode': c.mode!.name,
-            if (since != null) 'minutes': DateTime.now().difference(since).inMinutes,
-          });
-        }
-        _emit(value.copyWith(connection: V2rayConnection.idle));
-        onConnectionChanged?.call();
-        await _enforceKillSwitch();
+  Future<void> disconnect() {
+    engine.cancelConnect(); // or this would wait for it
+    return _serial(_disconnect);
+  }
+
+  Future<void> _disconnect() async {
+    _endReconnecting();
+    _stopWatching();
+    if (value.connection.phase == ConnectionPhase.disconnected) return;
+    final c = value.connection;
+    _emit(value.copyWith(
+      connection: V2rayConnection(
+          phase: ConnectionPhase.disconnecting, profileId: c.profileId, profileName: c.profileName),
+    ));
+    try {
+      await engine.disconnect();
+    } catch (e) {
+      debugPrint('V2Ray: disconnect failed: $e');
+    }
+    final since = c.since;
+    if (c.isConnected) {
+      Analytics.event('vpn_disconnect', {
+        if (c.mode != null) 'mode': c.mode!.name,
+        if (since != null) 'minutes': DateTime.now().difference(since).inMinutes,
       });
+    }
+    _emit(value.copyWith(connection: V2rayConnection.idle));
+    onConnectionChanged?.call();
+    await _enforceKillSwitch();
+  }
 
   /// Re-applies settings to a live connection.
   Future<void> _reconnectIfConnected() async {
@@ -1238,8 +1250,13 @@ class V2rayBloc {
   /// another config switches over. Returns the config once it's added,
   /// while the connect goes on ([state] shows it). Throws PairingException
   /// with a message for the user.
-  Future<V2rayProfile> joinShare(String code, {String? address, ShareInvite? invite}) async {
-    final link = await share.pair(code, address: address, invite: invite);
+  Future<V2rayProfile> joinShare(
+    String code, {
+    String? address,
+    ShareInvite? invite,
+    void Function(ShareJoinStep step)? onStep,
+  }) async {
+    final link = await share.pair(code, address: address, invite: invite, onStep: onStep);
     final parsed = ShareLinkParser.parse(link);
     final existing = value.profiles.where((p) => p.share?.hostId == parsed.share?.hostId).map((p) => p.id).toSet();
     // A device that pairs again with the same share replaces its old config.
@@ -1248,7 +1265,11 @@ class V2rayBloc {
     }
     await importText(link);
     final added = value.profileById(parsed.id) ?? parsed;
-    unawaited(connect(added.id));
+    // Paired over the sharing device's hotspot: the VPN joins it now.
+    unawaited(connect(added.id).whenComplete(() {
+      final c = value.connection;
+      return share.finishJoin(connected: c.profileId == added.id && c.isConnected);
+    }));
     return added;
   }
 

@@ -13,14 +13,19 @@ class ShareNet {
   /// Tunnel addresses: the sharing device would be .1, devices .2–.254.
   static const subnetPrefix = '10.250.77.';
 
-  /// WireGuard's usual port; another is picked if it's taken.
-  static const defaultPort = 51820;
+  /// From here up, systems give ports to apps' outgoing connections (Linux
+  /// and Android from 32768, the others from 49152). Any of those can be
+  /// holding a port sharing wants to listen on, so its own are below.
+  static const outgoingPorts = 32768;
+
+  /// The WireGuard server (UDP); another is picked if it's taken.
+  static const defaultPort = 17820;
 
   /// TCP, open only while a pairing code is on screen.
-  static const pairPort = 51830;
+  static const pairPort = 17830;
 
   /// UDP: "where is the device sharing VPN X?" on the local network.
-  static const discoveryPort = 51831;
+  static const discoveryPort = 17831;
 
   static const mtu = 1420;
   static const keepAlive = 25;
@@ -191,9 +196,50 @@ class ShareServerSpec {
   final List<SharedDevice> peers;
 }
 
-/// What the QR code beside a pairing code carries: the code, and where the
-/// sharing device listens for it, so a device that scans it pairs without
-/// looking for the sharing device or typing anything.
+/// The hotspot IRNet turns on on the sharing device (Android's local-only
+/// hotspot): what another device needs to join it. Android picks the name
+/// and password, new each time the hotspot starts.
+class ShareWifi {
+  const ShareWifi({required this.ssid, this.pass = '', this.security = 'wpa2'});
+
+  final String ssid;
+  final String pass;
+
+  /// "wpa2" (also WPA3 transition, which WPA2 devices join), "wpa3" or "open".
+  final String security;
+
+  static const securities = {'wpa2', 'wpa3', 'open'};
+
+  /// A Wi-Fi name and password as Android and phones' cameras take them,
+  /// or null when they couldn't be one.
+  static ShareWifi? from(String? ssid, String? pass, String? security) {
+    final name = ssid ?? '';
+    final key = pass ?? '';
+    final kind = securities.contains(security) ? security! : 'wpa2';
+    if (name.isEmpty || name.length > 32 || key.length > 63) return null;
+    if (kind != 'open' && key.length < 8) return null;
+    return ShareWifi(ssid: name, pass: kind == 'open' ? '' : key, security: kind);
+  }
+
+  /// The standard Wi-Fi QR code: a phone's camera offers to join it.
+  String toQr() {
+    String esc(String s) => s.replaceAllMapped(RegExp(r'[\\;,:"]'), (m) => '\\${m[0]}');
+    final type = switch (security) { 'open' => 'nopass', 'wpa3' => 'SAE', _ => 'WPA' };
+    return 'WIFI:T:$type;S:${esc(ssid)};${security == 'open' ? '' : 'P:${esc(pass)};'};';
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ShareWifi && other.ssid == ssid && other.pass == pass && other.security == security;
+
+  @override
+  int get hashCode => Object.hash(ssid, pass, security);
+}
+
+/// What the QR code beside a pairing code carries: the code, where the
+/// sharing device listens for it, and the hotspot it turned on, so a device
+/// that scans it joins that hotspot and pairs without looking for the
+/// sharing device or typing anything.
 class ShareInvite {
   const ShareInvite({
     required this.code,
@@ -201,6 +247,7 @@ class ShareInvite {
     this.hostName = '',
     this.addresses = const [],
     this.port = ShareNet.pairPort,
+    this.wifi,
   });
 
   final String code;
@@ -218,6 +265,9 @@ class ShareInvite {
   /// Where it listens for pairing.
   final int port;
 
+  /// IRNet's own hotspot on the sharing device, while it's on.
+  final ShareWifi? wifi;
+
   static const _scheme = 'irnet';
   static const _host = 'share';
 
@@ -227,6 +277,11 @@ class ShareInvite {
         if (hostName.isNotEmpty) 'n': hostName,
         if (addresses.isNotEmpty) 'a': addresses.join(','),
         if (port != ShareNet.pairPort) 'p': '$port',
+        if (wifi case final w?) ...{
+          'w': w.ssid,
+          if (w.pass.isNotEmpty) 'wp': w.pass,
+          if (w.security != 'wpa2') 'ws': w.security,
+        },
       }).toString();
 
   /// The invite in a scanned QR code, or null for anything else.
@@ -244,6 +299,7 @@ class ShareInvite {
       hostName: _clip((q['n'] ?? '').trim(), 48),
       addresses: (q['a'] ?? '').split(',').map((a) => a.trim()).where(_isIPv4).toList(),
       port: port,
+      wifi: q['w'] == null ? null : ShareWifi.from(q['w'], q['wp'], q['ws'] ?? 'wpa2'),
     );
   }
 
@@ -258,7 +314,7 @@ class ShareInvite {
 /// A config that came from another device's share (kept in its
 /// wireguard:// link as `irnetshare=<host public key>`).
 class ShareTarget {
-  const ShareTarget({required this.hostId, this.hotspot = false});
+  const ShareTarget({required this.hostId, this.hotspot = false, this.wifi});
 
   /// The sharing device's WireGuard public key.
   final String hostId;
@@ -266,4 +322,8 @@ class ShareTarget {
   /// Paired over that device's hotspot, where it's always the router: its
   /// address is looked up again at each connect.
   final bool hotspot;
+
+  /// Paired over the hotspot IRNet turned on there: on Android the VPN
+  /// joins it, and reaches the sharing device over it only.
+  final ShareWifi? wifi;
 }

@@ -94,6 +94,24 @@ class _ShareHostCard extends StatelessWidget {
           if (share.enabled) ...[
             const SizedBox(height: 16),
             _ShareStatusBanner(share: share, state: state),
+            if (share.hotspotWentOff) ...[
+              const SizedBox(height: 10),
+              _StatusBox(
+                icon: Icons.wifi_tethering_off,
+                color: AppColors.warn,
+                title: 'This phone\'s hotspot turned off',
+                detail: 'Android can do that when no device has used it for a while. Turn it on again, then scan its '
+                    'new code with the other device.',
+                action: AppButton(
+                  label: 'Turn it on',
+                  icon: Icons.wifi_tethering,
+                  kind: AppButtonKind.ghostAccent,
+                  height: 32,
+                  // The window turns it on, and shows the new code.
+                  onPressed: () => _addDevice(context),
+                ),
+              ),
+            ],
             const SizedBox(height: 20),
             Row(
               children: [
@@ -102,7 +120,7 @@ class _ShareHostCard extends StatelessWidget {
                   label: 'Add a device',
                   icon: Icons.add,
                   height: 34,
-                  onPressed: () => showDialog<void>(context: context, builder: (_) => _AddDeviceDialog(share: share)),
+                  onPressed: () => _addDevice(context),
                 ),
               ],
             ),
@@ -116,20 +134,18 @@ class _ShareHostCard extends StatelessWidget {
             else
               for (final d in devices) _SharedDeviceRow(device: d, onRemove: () => _confirmRemove(context, d)),
             const SizedBox(height: 22),
-            Text('When IRNet\'s VPN is off', style: AppText.ui(13.5, FontWeight.w700, AppColors.text)),
+            // The user's own wording (2026-12-08): keep it as it is.
+            Text('When a VPN is turned off here', style: AppText.ui(13.5, FontWeight.w700, AppColors.text)),
             const SizedBox(height: 10),
             _RouteOption(
               selected: share.route == ShareRoute.irnet,
-              title: 'Your devices go offline',
-              tag: 'Safest',
-              body: 'They have no internet until the VPN is back, so they never go online without it.',
+              title: 'Other devices cut off from the internet (kill-switch)',
               onTap: share.busy ? null : () => share.setRoute(ShareRoute.irnet),
             ),
             const SizedBox(height: 8),
             _RouteOption(
               selected: share.route == ShareRoute.device,
-              title: 'Your devices stay online',
-              body: 'They switch to this $_self\'s normal internet, without the VPN, until it\'s back.',
+              title: 'Other devices stay online as a regular hotspot',
               onTap: share.busy ? null : () => share.setRoute(ShareRoute.device),
             ),
             const SizedBox(height: 14),
@@ -139,6 +155,9 @@ class _ShareHostCard extends StatelessWidget {
       ),
     );
   }
+
+  void _addDevice(BuildContext context) =>
+      showDialog<void>(context: context, builder: (_) => _AddDeviceDialog(share: share));
 
   Future<void> _confirmRemove(BuildContext context, SharedDevice d) async {
     final ok = await showDialog<bool>(
@@ -206,10 +225,15 @@ class _ShareStatusBanner extends StatelessWidget {
       title = 'Sharing IRNet\'s VPN';
       detail = n == 0 ? 'Add a device to get it online.' : '${n == 1 ? '1 device' : '$n devices'} can go online through it.';
     } else if (share.route == ShareRoute.irnet) {
-      // IRNet's VPN is off, and shared devices wait for it.
+      // IRNet's VPN is off, and shared devices wait for it (the kill-switch
+      // choice, in the user's words).
       icon = Icons.public_off;
       color = AppColors.warn;
-      title = n == 0 ? 'Waiting for IRNet\'s VPN' : (n == 1 ? 'Your device is offline' : 'Your devices are offline');
+      title = n == 0
+          ? 'Waiting for IRNet\'s VPN'
+          : n == 1
+              ? 'The other device is cut off from the internet'
+              : 'Other devices are cut off from the internet';
       detail = n == 0
           ? 'Devices you add go online once it\'s connected.'
           : vpn.isOn
@@ -217,12 +241,15 @@ class _ShareStatusBanner extends StatelessWidget {
               : 'IRNet\'s VPN is off. Connect it to get ${n == 1 ? 'it' : 'them'} back online.';
       action = connect;
     } else {
-      // IRNet's VPN is off, and shared devices use this device's internet.
+      // IRNet's VPN is off, and shared devices use this device's internet
+      // (the regular-hotspot choice, in the user's words).
       icon = Icons.public;
       color = AppColors.accent;
       title = n == 0
           ? 'IRNet\'s VPN is off'
-          : (n == 1 ? 'Your device is online without the VPN' : 'Your devices are online without the VPN');
+          : n == 1
+              ? 'The other device is online as a regular hotspot'
+              : 'Other devices are online as a regular hotspot';
       detail = n == 0
           ? 'Devices you add use this $_self\'s normal internet until it\'s connected.'
           : vpn.isOn
@@ -231,6 +258,24 @@ class _ShareStatusBanner extends StatelessWidget {
                   'it to put ${n == 1 ? 'it' : 'them'} back on the VPN.';
       action = connect;
     }
+    return _StatusBox(icon: icon, color: color, title: title, detail: detail, action: action);
+  }
+}
+
+/// A coloured box: an icon (or a spinner without one), a title, what it
+/// means, and something to do about it.
+class _StatusBox extends StatelessWidget {
+  const _StatusBox({required this.icon, required this.color, required this.title, this.detail, this.action});
+  final IconData? icon;
+  final Color color;
+  final String title;
+  final String? detail;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    final detail = this.detail;
+    final action = this.action;
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
       decoration: BoxDecoration(
@@ -267,26 +312,19 @@ class _ShareStatusBanner extends StatelessWidget {
   }
 }
 
-/// One answer to "when IRNet's VPN is off", as a card to pick.
+/// One answer to "When a VPN is turned off here", as a card to pick.
 class _RouteOption extends StatelessWidget {
   const _RouteOption({
     required this.selected,
     required this.title,
-    required this.body,
     required this.onTap,
-    this.tag,
   });
   final bool selected;
   final String title;
-  final String body;
-
-  /// A word in a badge after the title.
-  final String? tag;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final tag = this.tag;
     return Semantics(
       inMutuallyExclusiveGroup: true,
       checked: selected,
@@ -305,35 +343,11 @@ class _RouteOption extends StatelessWidget {
               border: Border.all(color: selected ? const Color(0x8033D6C6) : AppColors.line2),
             ),
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Icon(selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
                     size: 19, color: selected ? AppColors.accent : AppColors.text3),
                 const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(title, style: AppText.ui(13.5, FontWeight.w600, AppColors.text)),
-                          if (tag != null)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                              decoration:
-                                  BoxDecoration(color: AppColors.goodSoft, borderRadius: BorderRadius.circular(6)),
-                              child: Text(tag, style: AppText.ui(10.5, FontWeight.w600, AppColors.good)),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(body, style: AppText.ui(12, FontWeight.w400, AppColors.text2, height: 1.4)),
-                    ],
-                  ),
-                ),
+                Expanded(child: Text(title, style: AppText.ui(13.5, FontWeight.w600, AppColors.text, height: 1.35))),
               ],
             ),
           ),
@@ -396,13 +410,16 @@ class _ShareTipsState extends State<_ShareTips> {
             _tip(Icons.computer,
                 'Sharing runs while IRNet does (in the menu bar or tray). Keep this computer awake, and if the '
                 'firewall asks whether "xray" may accept incoming connections, allow it.'),
-          if (_isAndroid) _tip(Icons.wifi_tethering, 'Apps can\'t turn the hotspot on: Add a device › Hotspot settings.'),
+          if (_isAndroid)
+            _tip(Icons.wifi_tethering,
+                'While sharing, IRNet runs a hotspot of its own for your other devices. Its name and password change '
+                'each time it starts: if a device can\'t reconnect, scan the code again.'),
           _tip(Icons.vpn_lock,
               'Using another VPN app on this $_self too? Turn on its "Bypass LAN" (or allow LAN access), or devices '
               'can\'t reach this one.'),
           _tip(Icons.public,
-              'With "Your devices stay online", if another VPN app is on this $_self, they go through that app while '
-              'IRNet\'s VPN is off.'),
+              'With "Other devices stay online as a regular hotspot", if another VPN app is on this $_self, they go '
+              'through that app while IRNet\'s VPN is off.'),
           _tip(Icons.lock_outline, 'Shared devices can\'t reach this $_self itself, or the network it\'s on.'),
           _tip(Icons.phone_iphone,
               'A device without IRNet (an iPhone, say) can join with the WireGuard app: Add a device › No IRNet on it?'),
@@ -485,6 +502,111 @@ class _ShareStep extends StatelessWidget {
   }
 }
 
+/// Opens the phone's hotspot settings (apps can't turn that hotspot on).
+class _HotspotSettingsButton extends StatelessWidget {
+  const _HotspotSettingsButton({required this.share});
+  final ShareController share;
+
+  @override
+  Widget build(BuildContext context) {
+    final host = share.host;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: AppButton(
+        label: 'Hotspot settings',
+        icon: Icons.wifi_tethering,
+        kind: AppButtonKind.ghostAccent,
+        height: 30,
+        onPressed: host == null
+            ? null
+            : () async {
+                final opened = await host.openHotspotSettings();
+                if (!opened && context.mounted) _toast(context, 'Open Settings › Hotspot yourself');
+              },
+      ),
+    );
+  }
+}
+
+/// Step 1 of adding a device on Android: the hotspot IRNet turned on for
+/// the other devices, or what keeps it off and the way to fix it.
+class _HotspotStep extends StatelessWidget {
+  const _HotspotStep({required this.share});
+  final ShareController share;
+
+  static Widget _button(String label, IconData icon, VoidCallback onPressed) => Align(
+        alignment: Alignment.centerLeft,
+        child: AppButton(label: label, icon: icon, kind: AppButtonKind.ghostAccent, height: 30, onPressed: onPressed),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final hotspot = share.hotspot;
+    final wifi = hotspot.wifi;
+    final access = share.hotspotAccess;
+    if (hotspot.on && wifi != null) {
+      return _ShareStep(
+        number: 1,
+        title: 'This phone\'s hotspot is on',
+        body: 'IRNet turned on \u201c${wifi.ssid}\u201d for your other devices. IRNet there joins it by itself when '
+            'it scans the code.',
+        action: wifi.pass.isEmpty
+            ? null
+            : SelectableText('Password: ${wifi.pass}', style: AppText.mono(12, FontWeight.w500, AppColors.text2)),
+      );
+    }
+    if (hotspot.starting) {
+      return const _ShareStep(
+        number: 1,
+        title: 'Turning this phone\'s hotspot on…',
+        body: 'IRNet turns on a hotspot for your other devices to join.',
+      );
+    }
+    switch (hotspot.reason) {
+      case 'permission':
+        final location = access?.needsLocation ?? true;
+        final blocked = access?.permission == 'blocked';
+        return _ShareStep(
+          number: 1,
+          title: 'Let IRNet turn on a hotspot',
+          body: location
+              ? 'IRNet can turn on a hotspot for your other devices. Android asks for location access for that; '
+                  'IRNet never reads where you are.'
+              : 'IRNet can turn on a hotspot for your other devices. Android asks for the Nearby devices '
+                  'permission for that.',
+          action: _button(blocked ? 'Open IRNet\'s settings' : 'Allow', Icons.wifi_tethering, share.allowHotspot),
+        );
+      case 'location':
+        return _ShareStep(
+          number: 1,
+          title: 'Turn on Location',
+          body: 'Android starts IRNet\'s hotspot only while Location is on. IRNet never reads where you are.',
+          action: _button('Location settings', Icons.location_on_outlined, share.openLocationSettings),
+        );
+      case 'wifi':
+        return const _ShareStep(
+          number: 1,
+          title: 'Put both on the same Wi-Fi',
+          body: 'This phone is on Wi-Fi, so put the other device on the same Wi-Fi.',
+        );
+      case 'busy':
+        return _ShareStep(
+          number: 1,
+          title: 'Put both on the same network',
+          body: 'This phone\'s own hotspot is on: join it from the other device, or put both on the same Wi-Fi.',
+          action: _HotspotSettingsButton(share: share),
+        );
+      default:
+        return _ShareStep(
+          number: 1,
+          title: 'Put both on the same network',
+          body: 'Turn on this phone\'s hotspot and join it from the other device, or put both on the same Wi-Fi.',
+          action: _HotspotSettingsButton(share: share),
+        );
+    }
+  }
+}
+
 /// Pairing a device: a QR code to scan, and the same code to type.
 class _AddDeviceDialog extends StatefulWidget {
   const _AddDeviceDialog({required this.share});
@@ -498,17 +620,33 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
   String? _error;
   List<ShareAddress>? _addresses;
   Timer? _refresh;
-  late final Future<void> _opened;
+  late Future<void> _opened;
+
+  /// A code was shown: with none now, its time ran out.
+  bool _shown = false;
+
+  void _open() {
+    _shown = false;
+    _opened = widget.share.openPairing().then<void>((_) {
+      if (mounted) setState(() => _shown = true);
+    }, onError: (Object e) {
+      if (mounted) setState(() => _error = e is PairingException ? e.message : '$e');
+    });
+  }
 
   @override
   void initState() {
     super.initState();
-    _opened = widget.share.openPairing().then<void>((_) {}, onError: (Object e) {
-      if (mounted) setState(() => _error = e is PairingException ? e.message : '$e');
-    });
+    _open();
     unawaited(_loadAddresses());
-    // The hotspot may come on while this is open: the QR code follows.
-    _refresh = Timer.periodic(const Duration(seconds: 3), (_) => unawaited(_loadAddresses()));
+    // IRNet's own hotspot (Android): on now, if it stopped or couldn't start.
+    unawaited(widget.share.ensureHotspot(force: true));
+    // The hotspot may come on while this is open (or be allowed, or the
+    // location switch turned on): the QR code follows.
+    _refresh = Timer.periodic(const Duration(seconds: 3), (_) {
+      unawaited(_loadAddresses());
+      unawaited(widget.share.ensureHotspot());
+    });
   }
 
   Future<void> _loadAddresses() async {
@@ -549,30 +687,19 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _ShareStep(
-                    number: 1,
-                    title: 'Put both on the same network',
-                    body: _isAndroid
-                        ? 'Turn on this phone\'s hotspot and join it from the other device, or put both on the same '
-                            'Wi-Fi.'
-                        : 'Connect the other device to the same Wi-Fi or network as this computer (or to its hotspot, '
-                            'if it has one).',
-                    action: host?.canOpenHotspotSettings == true
-                        ? Align(
-                            alignment: Alignment.centerLeft,
-                            child: AppButton(
-                              label: 'Hotspot settings',
-                              icon: Icons.wifi_tethering,
-                              kind: AppButtonKind.ghostAccent,
-                              height: 30,
-                              onPressed: () async {
-                                final opened = await host!.openHotspotSettings();
-                                if (!opened && context.mounted) _toast(context, 'Open Settings › Hotspot yourself');
-                              },
-                            ),
-                          )
-                        : null,
-                  ),
+                  if (host?.ownHotspot == true)
+                    _HotspotStep(share: share)
+                  else
+                    _ShareStep(
+                      number: 1,
+                      title: 'Put both on the same network',
+                      body: _isAndroid
+                          ? 'Turn on this phone\'s hotspot and join it from the other device, or put both on the '
+                              'same Wi-Fi.'
+                          : 'Connect the other device to the same Wi-Fi or network as this computer (or to its '
+                              'hotspot, if it has one).',
+                      action: host?.canOpenHotspotSettings == true ? _HotspotSettingsButton(share: share) : null,
+                    ),
                   const SizedBox(height: 14),
                   const _ShareStep(
                     number: 2,
@@ -582,7 +709,18 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
                   const SizedBox(height: 18),
                   if (_error != null)
                     _Note(_error!, color: AppColors.bad)
-                  else if (code == null || invite == null)
+                  else if (code == null && _shown) ...[
+                    _Note('The code ran out: each one works for ${ShareController.pairingWindow.inMinutes} minutes.',
+                        color: AppColors.warn),
+                    const SizedBox(height: 12),
+                    AppButton(
+                      label: 'Show a new code',
+                      icon: Icons.refresh,
+                      kind: AppButtonKind.ghostAccent,
+                      height: 36,
+                      onPressed: () => setState(_open),
+                    ),
+                  ] else if (code == null || invite == null)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 40),
                       child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
@@ -601,7 +739,7 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
                       ),
                     ),
                   ],
-                  if (_error == null && _addresses != null && addresses.isEmpty) ...[
+                  if (_error == null && _addresses != null && addresses.isEmpty && !share.hotspot.starting) ...[
                     const SizedBox(height: 12),
                     _Note('This $_self isn\'t on a hotspot or Wi-Fi yet, so other devices can\'t reach it.',
                         color: AppColors.warn),
@@ -623,7 +761,7 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
                   const SizedBox(height: 12),
                   Text(
                     [
-                      'The code works while this window is open.',
+                      if (code != null) 'The code works while this window is open.',
                       if (addresses.isNotEmpty)
                         'Not found? Enter this $_self\'s address there: '
                             '${addresses.map((a) => '${a.address} (${a.label})').join(', ')}.',
@@ -720,6 +858,10 @@ class _ShareQrDialogState extends State<_ShareQrDialog> {
                   'Wi-Fi, make its QR code here, then in the WireGuard app tap + › Create from QR code.',
                   style: AppText.ui(12.5, FontWeight.w400, AppColors.text2, height: 1.45),
                 ),
+                if (widget.share.hotspot.wifi case final wifi?) ...[
+                  const SizedBox(height: 14),
+                  _HotspotJoinCard(wifi: wifi),
+                ],
                 const SizedBox(height: 14),
                 TextField(
                   controller: _name,
@@ -772,6 +914,46 @@ class _ShareQrDialogState extends State<_ShareQrDialog> {
         ] else
           AppButton(label: 'Done', height: 36, onPressed: () => Navigator.pop(context)),
       ],
+    );
+  }
+}
+
+/// IRNet's hotspot for a device without IRNet: its name and password, and
+/// a Wi-Fi QR code its camera joins with.
+class _HotspotJoinCard extends StatelessWidget {
+  const _HotspotJoinCard({required this.wifi});
+  final ShareWifi wifi;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.card2,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.line2),
+      ),
+      child: Row(
+        children: [
+          QrCodeView(data: wifi.toQr(), size: 104),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('This phone\'s hotspot', style: AppText.ui(12, FontWeight.w600, AppColors.text)),
+                const SizedBox(height: 4),
+                SelectableText(wifi.ssid, style: AppText.mono(12.5, FontWeight.w600, AppColors.text)),
+                if (wifi.pass.isNotEmpty)
+                  SelectableText('Password: ${wifi.pass}', style: AppText.mono(11.5, FontWeight.w500, AppColors.text2)),
+                const SizedBox(height: 4),
+                Text('Its camera joins it from this code.',
+                    style: AppText.ui(11, FontWeight.w400, AppColors.text3, height: 1.35)),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -918,6 +1100,9 @@ class _JoinShareDialogState extends State<_JoinShareDialog> {
   /// The QR code being paired with.
   ShareInvite? _invite;
 
+  /// Joining the sharing device's hotspot, or pairing.
+  ShareJoinStep? _step;
+
   /// The config pairing added; it's being connected to.
   V2rayProfile? _joined;
 
@@ -948,10 +1133,13 @@ class _JoinShareDialogState extends State<_JoinShareDialog> {
         _pairing = true;
         _error = null;
         _invite = invite;
+        _step = null;
       });
     }
     try {
-      final profile = await bloc.v2ray.joinShare(code, address: address, invite: invite);
+      final profile = await bloc.v2ray.joinShare(code, address: address, invite: invite, onStep: (step) {
+        if (mounted) setState(() => _step = step);
+      });
       Analytics.event('vpn_share_join', {'via': via, 'result': 'ok'});
       if (mounted) setState(() => _joined = profile);
     } catch (e) {
@@ -988,6 +1176,7 @@ class _JoinShareDialogState extends State<_JoinShareDialog> {
       body = _JoinedStatus(profile: joined);
     } else if (_pairing) {
       final name = _invite?.hostName ?? '';
+      final wifi = _step == ShareJoinStep.joiningWifi ? _invite?.wifi : null;
       body = Padding(
         padding: const EdgeInsets.symmetric(vertical: 14),
         child: Row(
@@ -995,8 +1184,21 @@ class _JoinShareDialogState extends State<_JoinShareDialog> {
             const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
             const SizedBox(width: 14),
             Expanded(
-              child: Text(name.isEmpty ? 'Pairing…' : 'Pairing with $name…',
-                  style: AppText.ui(13, FontWeight.w500, AppColors.text)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                      wifi != null
+                          ? 'Joining \u201c${wifi.ssid}\u201d…'
+                          : (name.isEmpty ? 'Pairing…' : 'Pairing with $name…'),
+                      style: AppText.ui(13, FontWeight.w500, AppColors.text)),
+                  if (wifi != null) ...[
+                    const SizedBox(height: 3),
+                    Text('The sharing device\'s hotspot. Tap Connect if Android asks.',
+                        style: AppText.ui(11.5, FontWeight.w400, AppColors.text3, height: 1.35)),
+                  ],
+                ],
+              ),
             ),
           ],
         ),
@@ -1007,10 +1209,13 @@ class _JoinShareDialogState extends State<_JoinShareDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            _canUseCamera
-                ? 'Join the sharing device\'s hotspot or Wi-Fi first. Then scan the QR code it shows, or type its '
-                    'code.'
-                : 'Join the sharing device\'s hotspot or Wi-Fi first, then type the code it shows.',
+            _canUseCamera && _isAndroid
+                ? 'Scan the QR code on the sharing device: IRNet joins its hotspot by itself. Or join its hotspot or '
+                    'Wi-Fi yourself, then type its code.'
+                : _canUseCamera
+                    ? 'Join the sharing device\'s hotspot or Wi-Fi first. Then scan the QR code it shows, or type '
+                        'its code.'
+                    : 'Join the sharing device\'s hotspot or Wi-Fi first, then type the code it shows.',
             style: AppText.ui(12.5, FontWeight.w400, AppColors.text2, height: 1.45),
           ),
           const SizedBox(height: 14),

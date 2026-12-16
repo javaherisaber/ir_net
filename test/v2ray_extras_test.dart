@@ -521,6 +521,62 @@ PersistentKeepalive = 25
       expect(notes.single.body, contains('turned off outside IRNet'));
     });
 
+    test('a VPN that stopped for good (a shared VPN\'s hotspot is gone) stays off, and says why', () async {
+      fastRetries();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+      const why = 'Can\'t reach the sharing device\'s hotspot “AndroidShare_5521”. If sharing is still on there, scan '
+          'its code again.';
+      engine.events$.add(const EngineStopped.lasting(why));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final c = bloc.value.connection;
+      expect(c.phase, ConnectionPhase.failed);
+      expect(c.reconnecting, isFalse);
+      expect(c.error, why);
+      expect(engine.connects, hasLength(1), reason: 'reconnecting would only bring up Android\'s search for it');
+      expect(notes.single.body, 'T stopped: $why');
+    });
+
+    test('a restart that can\'t work (the shared VPN\'s hotspot is gone by now) ends the reconnect', () async {
+      fastRetries();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+      // Android killed the VPN; its restart doesn't find the hotspot.
+      const why = 'Can\'t reach the sharing device\'s hotspot “AndroidShare_5521”. If sharing is still on there, scan '
+          'its code again.';
+      engine.failWith = const VpnException(why, lasting: true);
+      engine.events$.add(const EngineStopped('The VPN\'s process was killed'));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      final c = bloc.value.connection;
+      expect(engine.attempts, 2, reason: 'the restart, and no more');
+      expect(c.phase, ConnectionPhase.failed);
+      expect(c.reconnecting, isFalse);
+      expect(c.error, why);
+      expect(notes.map((n) => n.title), ['VPN disconnected', 'VPN not reconnected']);
+    });
+
+    test('Disconnect ends a connect that still waits for its hotspot, and another Connect replaces it', () async {
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T\ntrojan://pw@u.example.com:443?security=tls#U');
+      final u = bloc.value.profiles.firstWhere((p) => p.name == 'U').id;
+      engine.hold = Completer<void>();
+      final first = bloc.connect();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(bloc.value.connection.phase, ConnectionPhase.connecting);
+      await bloc.toggle().timeout(const Duration(seconds: 1));
+      await first;
+      expect(bloc.value.connection.phase, ConnectionPhase.disconnected);
+      expect(bloc.value.connection.error, isNull);
+      expect(engine.connects, isEmpty);
+
+      engine.hold = Completer<void>();
+      unawaited(bloc.connect());
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await bloc.connect(u).timeout(const Duration(seconds: 1));
+      expect(bloc.value.connection.isConnected, isTrue);
+      expect(bloc.value.connection.profileId, u);
+      expect(engine.connects.single.profiles.single.id, u);
+    });
+
     test('turning auto-reconnect off stops a reconnect in progress', () async {
       fastRetries();
       await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');

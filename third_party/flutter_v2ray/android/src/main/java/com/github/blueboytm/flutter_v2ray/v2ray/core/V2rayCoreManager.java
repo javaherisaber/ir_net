@@ -17,6 +17,7 @@ import android.util.Log;
 import androidx.annotation.RequiresApi;
 import androidx.core.app.NotificationCompat;
 
+import com.github.blueboytm.flutter_v2ray.v2ray.V2raySession;
 import com.github.blueboytm.flutter_v2ray.v2ray.interfaces.V2rayServicesListener;
 import com.github.blueboytm.flutter_v2ray.v2ray.services.V2rayProxyOnlyService;
 import com.github.blueboytm.flutter_v2ray.v2ray.services.V2rayVPNService;
@@ -66,6 +67,29 @@ public final class V2rayCoreManager {
     public AppConfigs.V2RAY_STATES V2RAY_STATE = AppConfigs.V2RAY_STATES.V2RAY_DISCONNECTED;
     /** IRNet patch: this stop came from VpnService.onRevoke (broadcast as REVOKED). */
     public volatile boolean stopRevoked = false;
+    /**
+     * IRNet patch 6: why the VPN stopped by itself for good (a shared VPN's
+     * hotspot is gone), broadcast as STOP_ERROR; IRNet shows it and doesn't
+     * reconnect.
+     */
+    public volatile String stopError = null;
+    /**
+     * IRNet patch 7: the core's starts, restarts and stops take turns. In a
+     * config switch Android can create the new service while the old one is
+     * still shutting the core down: the new one would then find a core
+     * running and start none, or have its own stopped by the old one.
+     */
+    public static final Object CORE_LOCK = new Object();
+    /**
+     * IRNet patch 7: how far the app has stopped the VPN, for both services.
+     * A start comes as a service intent and a stop as a broadcast, so a start
+     * can get here after the stop that was meant for it.
+     */
+    public static final V2raySession STOPPED = new V2raySession();
+    /** IRNet patch 7: the session the core runs for, in every status broadcast. */
+    private volatile long session;
+    /** IRNet patch 6: carries a VPN shared over another device's hotspot (ShareWifiRelay). */
+    private volatile ShareWifiRelay shareRelay;
     private boolean isLibV2rayCoreInitialized = false;
     private CountDownTimer countDownTimer;
     private final java.util.concurrent.ExecutorService trafficExecutor =
@@ -91,10 +115,15 @@ public final class V2rayCoreManager {
         return INSTANCE;
     }
 
-    private void makeDurationTimer(final Context context, final boolean enable_traffic_statics) {
+    /** IRNet patch 7: [id] is the session it reports on; it ends with it. */
+    private void makeDurationTimer(final Context context, final boolean enable_traffic_statics, final long id) {
         countDownTimer = new CountDownTimer(7200, 1000) {
             @RequiresApi(api = Build.VERSION_CODES.M)
             public void onTick(long millisUntilFinished) {
+                if (id != session) {
+                    cancel();
+                    return;
+                }
                 seconds++;
                 if (seconds == 59) {
                     minutes++;
@@ -146,24 +175,51 @@ public final class V2rayCoreManager {
                                 v2rayServicesListener.getService() instanceof V2rayProxyOnlyService
                                 ? "PROXY_ONLY" : "VPN_TUN");
                 connection_info_intent.putExtra("STATE", V2rayCoreManager.getInstance().V2RAY_STATE);
+                ShareWifiRelay relay = shareRelay;
+                connection_info_intent.putExtra("JOINING", relay != null && !relay.joined());
                 connection_info_intent.putExtra("DURATION", SERVICE_DURATION);
                 connection_info_intent.putExtra("UPLOAD_SPEED", uploadSpeed);
                 connection_info_intent.putExtra("DOWNLOAD_SPEED", downloadSpeed);
                 connection_info_intent.putExtra("UPLOAD_TRAFFIC", totalUpload);
                 connection_info_intent.putExtra("DOWNLOAD_TRAFFIC", totalDownload);
                 connection_info_intent.putExtra("REVOKED", stopRevoked);
+                connection_info_intent.putExtra("STOP_ERROR", stopError);
+                connection_info_intent.putExtra("SESSION", id);
                 context.sendBroadcast(connection_info_intent);
             }
 
             public void onFinish() {
                 countDownTimer.cancel();
-                if (V2RAY_STATE == AppConfigs.V2RAY_STATES.V2RAY_CONNECTED)
-                    makeDurationTimer(context, enable_traffic_statics);
+                if (id == session && V2RAY_STATE == AppConfigs.V2RAY_STATES.V2RAY_CONNECTED)
+                    makeDurationTimer(context, enable_traffic_statics, id);
             }
         }.start();
     }
 
-    public void setUpListener(Service targetService) {
+    /**
+     * IRNet patch 7: the core is [service]'s from now on, for session [id].
+     * One the service before left running is stopped first, and reported
+     * under its own id. Call with CORE_LOCK held, and start the core under
+     * it too.
+     */
+    public void beginSession(Service service, long id) {
+        V2rayServicesListener last = v2rayServicesListener;
+        if (last != null && last != service && isV2rayCoreRunning()) {
+            Log.w("V2RAY_CORE", "Stopping the core of the session before");
+            stopCore();
+        }
+        session = id;
+        setUpListener(service);
+    }
+
+    /** IRNet patch 7: stops the core, unless another service has it by now. */
+    public void endSession(Service service) {
+        synchronized (CORE_LOCK) {
+            if (v2rayServicesListener == service) stopCore();
+        }
+    }
+
+    private void setUpListener(Service targetService) {
         try {
             v2rayServicesListener = (V2rayServicesListener) targetService;
             Libv2ray.initCoreEnv(getUserAssetsPath(targetService.getApplicationContext()), "");
@@ -193,9 +249,10 @@ public final class V2rayCoreManager {
      * outbound interface) and [tunFd] the VPN interface for Xray's TUN
      * inbound, or 0 for the tun2socks pipeline.
      */
-    public boolean startCore(final V2rayConfig v2rayConfig, final String json, final int tunFd) {
+    public boolean startCore(final V2rayConfig v2rayConfig, String json, final int tunFd) {
         V2RAY_STATE = AppConfigs.V2RAY_STATES.V2RAY_CONNECTING;
         stopRevoked = false;
+        stopError = null;
         if (!isLibV2rayCoreInitialized) {
             Log.e("V2RAY_CORE", "startCore failed: initCoreEnv did not complete");
             Log.e("VPN_SERVICE", "Core initialization missing; listener=" + v2rayServicesListener);
@@ -216,6 +273,7 @@ public final class V2rayCoreManager {
                 coreController.registerProcessFinder(new AppProcessFinder(
                         v2rayServicesListener.getService().getApplicationContext()));
             }
+            json = startShareRelay(json);
             coreController.startLoop(json, tunFd);
             boolean started = isV2rayCoreRunning();
             Log.i("V2RAY_CORE", "startLoop returned; isRunning=" + started);
@@ -227,10 +285,11 @@ public final class V2rayCoreManager {
             }
             V2RAY_STATE = AppConfigs.V2RAY_STATES.V2RAY_CONNECTED;
             final Context timerContext = v2rayServicesListener.getService().getApplicationContext();
+            final long id = session;
             new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                if (isV2rayCoreRunning() &&
+                if (id == session && isV2rayCoreRunning() &&
                         V2RAY_STATE == AppConfigs.V2RAY_STATES.V2RAY_CONNECTED) {
-                    makeDurationTimer(timerContext, v2rayConfig.ENABLE_TRAFFIC_STATICS);
+                    makeDurationTimer(timerContext, v2rayConfig.ENABLE_TRAFFIC_STATICS, id);
                 }
             });
             // The service already called startForeground() before entering
@@ -248,39 +307,74 @@ public final class V2rayCoreManager {
      * (the network changed, so the outbound interface did), keeping the
      * session's state, timers and notification.
      */
-    public synchronized boolean restartLoop(final String json, final int tunFd) {
-        try {
-            if (isV2rayCoreRunning()) coreController.stopLoop();
-            coreController.startLoop(json, tunFd);
-            boolean running = isV2rayCoreRunning();
-            Log.i("V2RAY_CORE", "Core restarted; isRunning=" + running);
-            return running;
-        } catch (Exception e) {
-            Log.e("V2RAY_CORE", "Core restart failed", e);
-            return false;
+    public boolean restartLoop(String json, final int tunFd) {
+        synchronized (CORE_LOCK) {
+            // Stopped meanwhile: it must not come back up.
+            if (V2RAY_STATE != AppConfigs.V2RAY_STATES.V2RAY_CONNECTED) return false;
+            try {
+                if (isV2rayCoreRunning()) coreController.stopLoop();
+                ShareWifiRelay relay = shareRelay;
+                if (relay != null) json = relay.rewrite(json);
+                coreController.startLoop(json, tunFd);
+                boolean running = isV2rayCoreRunning();
+                Log.i("V2RAY_CORE", "Core restarted; isRunning=" + running);
+                return running;
+            } catch (Exception e) {
+                Log.e("V2RAY_CORE", "Core restart failed", e);
+                return false;
+            }
         }
     }
 
-    public void stopCore() {
-        if (stoppingCore) return;
-        stoppingCore = true;
-        try {
-            V2rayServicesListener listener = v2rayServicesListener;
-            if (listener != null) {
-                NotificationManager notificationManager = (NotificationManager)
-                        listener.getService().getSystemService(Context.NOTIFICATION_SERVICE);
-                if (notificationManager != null) notificationManager.cancel(NOTIFICATION_ID);
+    private void stopCore() {
+        synchronized (CORE_LOCK) {
+            if (stoppingCore) return;
+            stoppingCore = true;
+            try {
+                V2rayServicesListener listener = v2rayServicesListener;
+                if (listener != null) {
+                    NotificationManager notificationManager = (NotificationManager)
+                            listener.getService().getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (notificationManager != null) notificationManager.cancel(NOTIFICATION_ID);
+                }
+                if (isV2rayCoreRunning()) {
+                    coreController.stopLoop();
+                }
+                closeShareRelay();
+                sendDisconnectedBroadCast();
+                if (listener != null) listener.stopService();
+            } catch (Exception e) {
+                Log.e(V2rayCoreManager.class.getSimpleName(), "stopCore failed", e);
+            } finally {
+                stoppingCore = false;
             }
-            if (isV2rayCoreRunning()) {
-                coreController.stopLoop();
-            }
-            sendDisconnectedBroadCast();
-            if (listener != null) listener.stopService();
-        } catch (Exception e) {
-            Log.e(V2rayCoreManager.class.getSimpleName(), "stopCore failed", e);
-        } finally {
-            stoppingCore = false;
         }
+    }
+
+    /**
+     * IRNet patch 6: a config marked for a shared VPN over the sharing
+     * device's hotspot gets its relay, and Xray the config pointed at it.
+     * When the hotspot can't be reached, the VPN stops with [stopError].
+     */
+    private String startShareRelay(String json) {
+        closeShareRelay();
+        V2rayServicesListener listener = v2rayServicesListener;
+        if (listener == null) return json;
+        ShareWifiRelay relay = ShareWifiRelay.from(listener.getService().getApplicationContext(), json, message -> {
+            stopError = message;
+            V2rayServicesListener current = v2rayServicesListener;
+            if (current != null) current.stopService();
+        });
+        if (relay == null) return json;
+        shareRelay = relay;
+        relay.start();
+        return relay.rewrite(json);
+    }
+
+    private void closeShareRelay() {
+        ShareWifiRelay relay = shareRelay;
+        shareRelay = null;
+        if (relay != null) relay.close();
     }
 
     private void sendDisconnectedBroadCast() {
@@ -304,6 +398,8 @@ public final class V2rayCoreManager {
             connection_info_intent.putExtra("UPLOAD_TRAFFIC", uploadSpeed);
             connection_info_intent.putExtra("DOWNLOAD_TRAFFIC", uploadSpeed);
             connection_info_intent.putExtra("REVOKED", stopRevoked);
+            connection_info_intent.putExtra("STOP_ERROR", stopError);
+            connection_info_intent.putExtra("SESSION", session);
             try {
                 v2rayServicesListener.getService().getApplicationContext().sendBroadcast(connection_info_intent);
             } catch (Exception e) {

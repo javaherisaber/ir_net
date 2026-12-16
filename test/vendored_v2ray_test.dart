@@ -20,7 +20,7 @@ void main() {
     const dir = 'third_party/flutter_v2ray/android/src/main/java/com/github/blueboytm/flutter_v2ray/v2ray';
     final service = File('$dir/services/V2rayVPNService.java').readAsStringSync();
     expect(service, contains('startXrayTun'));
-    expect(service, contains('buildTun(false)'));
+    expect(service, contains('buildTun(config, false)'));
     expect(service, contains('sockopt.put("interface"'));
     expect(File('$dir/utils/Utilities.java').readAsStringSync(), contains('XRAY_TUN = true'));
     expect(File('$dir/core/AppProcessFinder.java').existsSync(), isTrue);
@@ -57,6 +57,80 @@ void main() {
     expect(core, contains('stopRevoked = false'));
     expect(File('android/app/src/main/kotlin/com/buildtoapp/ir_net/VpnStatusStream.kt').readAsStringSync(),
         contains('"revoked" to intent.getBooleanExtra("REVOKED", false)'));
+  });
+
+  test('a share over its phone\'s own hotspot: the VPN joins it, relays the share to it, and says when it can\'t',
+      () {
+    const dir = 'third_party/flutter_v2ray/android/src/main/java/com/github/blueboytm/flutter_v2ray/v2ray';
+    expect(File('$dir/utils/ShareWifiNetwork.java').readAsStringSync(), contains('WifiNetworkSpecifier'));
+    final relay = File('$dir/core/ShareWifiRelay.java').readAsStringSync();
+    // The key lib/v2ray/share/share_config.dart marks the config with.
+    expect(relay, contains('KEY = "irnetShareWifi"'));
+    expect(relay, contains('.bindSocket('));
+    // Android joins once per request: after a drop it takes a new one.
+    expect(relay, contains('network.rejoin(LOST_GRACE_MS)'));
+    // The outbound it carries goes to loopback, so no interface binding:
+    // Xray TUN mode's placeholder on it lost every packet ("no such device").
+    expect(relay, contains('sockopt.remove("interface")'));
+    final core = File('$dir/core/V2rayCoreManager.java').readAsStringSync();
+    expect(core, contains('json = startShareRelay(json);'));
+    expect(core, contains('closeShareRelay();'));
+    // Up isn't connected until the hotspot is joined.
+    expect(core, contains('putExtra("JOINING", relay != null && !relay.joined())'));
+    expect(File('android/app/src/main/kotlin/com/buildtoapp/ir_net/VpnStatusStream.kt').readAsStringSync(),
+        contains('"joining" to intent.getBooleanExtra("JOINING", false)'));
+    expect('putExtra("STOP_ERROR", stopError)'.allMatches(core), hasLength(2));
+    // Xray TUN mode binds outbounds to the phone's line: not the relayed one.
+    expect(File('$dir/services/V2rayVPNService.java').readAsStringSync(), contains('ShareWifiRelay.relayedTag(config)'));
+    expect(File('android/app/src/main/kotlin/com/buildtoapp/ir_net/VpnStatusStream.kt').readAsStringSync(),
+        contains('"stopError" to intent.getStringExtra("STOP_ERROR")'));
+  });
+
+  test('reports and stops name their session, so a switch\'s old VPN can\'t end the new one', () {
+    // V2raySessionTest.kt covers the rules; this guards what feeds them.
+    const dir = 'third_party/flutter_v2ray/android/src/main/java/com/github/blueboytm/flutter_v2ray/v2ray';
+    final core = File('$dir/core/V2rayCoreManager.java').readAsStringSync();
+    expect(RegExp(r'putExtra\("SESSION", (session|id)\)').allMatches(core), hasLength(2));
+    // Only through endSession, which checks whose core it is.
+    expect(core, contains('private void stopCore()'));
+    for (final service in ['V2rayVPNService', 'V2rayProxyOnlyService']) {
+      final source = File('$dir/services/$service.java').readAsStringSync();
+      expect(source, contains('beginSession($service.this, configToStart.SESSION)'));
+      expect(source, contains('endSession($service.this)'));
+      expect(source, contains('stopUpTo(intent.getLongExtra(V2rayConnectionCoordinator.EXTRA_SESSION'));
+    }
+    final coordinator = File('$dir/V2rayConnectionCoordinator.java').readAsStringSync();
+    expect(coordinator, contains('config.SESSION = session;'));
+    expect(coordinator, contains('request.putExtra(EXTRA_SESSION, SESSION.over());'));
+    // A stop's late clean-up leaves a VPN started since alone.
+    expect(coordinator, contains('if (command == commands) {'));
+    // Everyone who listens drops the old session's reports.
+    for (final listener in [
+      '$dir/V2rayController.java',
+      '$dir/V2rayReceiver.java',
+      'android/app/src/main/kotlin/com/buildtoapp/ir_net/VpnStatusStream.kt',
+    ]) {
+      expect(File(listener).readAsStringSync(), contains('V2rayConnectionCoordinator.acceptsStatus(intent)'));
+    }
+  });
+
+  test('a stop right after a start finds the VPN it has to take down', () {
+    const dir = 'third_party/flutter_v2ray/android/src/main/java/com/github/blueboytm/flutter_v2ray/v2ray';
+    final service = File('$dir/services/V2rayVPNService.java').readAsStringSync();
+    // What a stop closes is made under the lock the stop takes, after
+    // asking whether it has come already. Made outside it, the VPN stayed
+    // up with nothing behind it, and no later stop took it down.
+    for (final made in ['mInterface = builder.establish();', 'startedProcess = pb.start();', 'watchUnderlyingNetwork();\n']) {
+      final at = service.indexOf(made);
+      expect(at, isNonNegative, reason: made);
+      final lock = service.lastIndexOf('synchronized (this) {', at);
+      expect(lock, isNonNegative, reason: made);
+      expect(service.substring(lock, at), contains('if (isStopped('), reason: made);
+    }
+    expect(service, contains('private synchronized void stopAllProcess()'));
+    // A failed start closes it too: with the VPN up, Android keeps a service
+    // that only calls stopSelf().
+    expect('stopSelf();'.allMatches(service), hasLength(1));
   });
 
   test('a killed VPN process is found by its name, and only a kill ends it while it runs', () {

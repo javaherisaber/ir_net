@@ -30,6 +30,7 @@ class MainActivity : FlutterActivity() {
 
     private var systemChannel: MethodChannel? = null
     private val mediaAccess by lazy { MediaAccess(this) }
+    private val lanShare by lazy { LanShare(this) }
     private var vpnStatus: VpnStatusStream? = null
     private var lanShareStatus: LanShareStatusStream? = null
 
@@ -77,7 +78,7 @@ class MainActivity : FlutterActivity() {
 
         // VPN sharing (VpnShareService runs the share itself).
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ir_net/lan_share")
-            .setMethodCallHandler(LanShare(applicationContext))
+            .setMethodCallHandler(lanShare)
         val shareStatus = LanShareStatusStream(applicationContext)
         lanShareStatus = shareStatus
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "ir_net/lan_share_status").setStreamHandler(shareStatus)
@@ -135,6 +136,7 @@ class MainActivity : FlutterActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == MediaAccess.REQUEST) mediaAccess.permissionResult()
+        if (requestCode == LanShare.REQUEST) lanShare.permissionResult()
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {

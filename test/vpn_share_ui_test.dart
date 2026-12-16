@@ -59,6 +59,50 @@ class _Host extends ShareHost {
 
 const _hotspot = ShareAddress(address: '192.168.43.1', interface: 'ap0', label: 'Hotspot', hotspot: true);
 
+const _ownWifi = ShareWifi(ssid: 'AndroidShare_5521', pass: 'q7w8e9r0t1');
+
+/// Android: IRNet's own hotspot ([hotspot] whenever sharing runs), and
+/// joining another phone's, which waits until the test answers.
+class _PhoneHost extends _Host {
+  ShareHotspotStatus hotspot = const ShareHotspotStatus(state: 'on', wifi: _ownWifi);
+  HotspotAccess access = const HotspotAccess(permission: 'granted');
+  HotspotAccess? onRequest;
+  final joins = <Completer<WifiJoin>>[];
+  final releases = <bool>[];
+
+  /// The share service tells what the hotspot does now.
+  void report(ShareHotspotStatus value) {
+    hotspot = value;
+    _set(ShareHostStatus(running: current.running, vpnOn: current.vpnOn, hotspot: value));
+  }
+
+  @override
+  Future<void> run(ShareRunSpec spec) async =>
+      _set(ShareHostStatus(running: true, vpnOn: spec.vpnOn, hotspot: spec.hotspot ? hotspot : const ShareHotspotStatus()));
+
+  @override
+  bool get ownHotspot => true;
+
+  @override
+  Future<HotspotAccess?> hotspotAccess({bool request = false}) async {
+    if (request && onRequest != null) access = onRequest!;
+    return access;
+  }
+
+  @override
+  bool get canJoinWifi => true;
+
+  @override
+  Future<WifiJoin> joinWifi(ShareWifi wifi, {List<String> targets = const []}) {
+    final c = Completer<WifiJoin>();
+    joins.add(c);
+    return c.future;
+  }
+
+  @override
+  Future<void> releaseWifi({bool forget = true}) async => releases.add(forget);
+}
+
 /// This device's addresses are made up, not the test machine's.
 class _Share extends ShareController {
   _Share({
@@ -137,7 +181,7 @@ void main() {
   });
 
   /// A connected VPN shared with two devices, and one share joined before.
-  Future<void> setUpShare(WidgetTester tester) async {
+  Future<void> setUpShare(WidgetTester tester, {_Host? host}) async {
     await tester.runAsync(() async {
       await _loadFonts();
       SharedPreferences.setMockInitialValues({});
@@ -146,7 +190,7 @@ void main() {
       late V2rayBloc v;
       share = _Share(
         store: V2rayStore(),
-        host: _Host(),
+        host: host ?? _Host(),
         vpnConnected: () => v.value.connection.isConnected,
         links: _NoLinks(),
         finder: _Finder([
@@ -226,11 +270,9 @@ void main() {
     expect(find.text('2 devices can go online through it.'), findsOneWidget);
     expect(find.text('DEVICES · 2'), findsOneWidget);
     expect(find.text('Kids tablet'), findsOneWidget);
-    expect(find.text('When IRNet\'s VPN is off'), findsOneWidget);
-    expect(find.text('Your devices go offline'), findsOneWidget);
-    expect(find.text('Safest'), findsOneWidget);
-    expect(find.text('Your devices stay online'), findsOneWidget);
-    expect(find.textContaining('this phone\'s normal internet'), findsOneWidget);
+    expect(find.text('When a VPN is turned off here'), findsOneWidget);
+    expect(find.text('Other devices cut off from the internet (kill-switch)'), findsOneWidget);
+    expect(find.text('Other devices stay online as a regular hotspot'), findsOneWidget);
     expect(find.text('Scan QR code'), findsOneWidget);
     expect(find.text('Shared from Home PC'), findsOneWidget);
     expect(find.text('Not in use'), findsOneWidget);
@@ -246,15 +288,15 @@ void main() {
     // The VPN goes off: sharing pauses, and says how to bring it back.
     await tester.runAsync(() => bloc.v2ray.disconnect());
     await settle(tester, () => !share.status.vpnOn);
-    expect(find.text('Your devices are offline'), findsOneWidget);
+    expect(find.text('Other devices are cut off from the internet'), findsOneWidget);
     expect(find.text('IRNet\'s VPN is off. Connect it to get them back online.'), findsOneWidget);
     expect(find.text('Connect the VPN'), findsOneWidget);
     await _shot(tester, 'share_phone_paused');
 
-    await tester.tap(find.text('Your devices stay online'));
+    await tester.tap(find.text('Other devices stay online as a regular hotspot'));
     await settle(tester, () => share.route == ShareRoute.device && !share.busy);
     expect(share.route, ShareRoute.device);
-    expect(find.text('Your devices are online without the VPN'), findsOneWidget);
+    expect(find.text('Other devices are online as a regular hotspot'), findsOneWidget);
     await _shot(tester, 'share_phone_own_internet');
 
     // Add a device: a QR code, the code to type, and the hotspot. Pairing
@@ -335,12 +377,167 @@ void main() {
     await tearDownShare(tester);
   });
 
+  testWidgets('phone: IRNet\'s own hotspot in Add a device, and joining one from a QR code', (tester) async {
+    debugShareAsPhone = true;
+    addTearDown(() => debugShareAsPhone = null);
+    final host = _PhoneHost();
+    await setUpShare(tester, host: host);
+    await pumpPage(tester, const Size(390, 1500), compact: true);
+    await tester.tap(find.text('Good to know'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('IRNet runs a hotspot of its own'), findsOneWidget);
+    await tester.tap(find.text('Good to know'));
+    await tester.pump();
+
+    // On: its name and password, and the QR code carries them.
+    await tester.runAsync(share.openPairing);
+    await tester.tap(find.text('Add a device'));
+    await settle(tester, () => share.code != null);
+    expect(inDialog('This phone\'s hotspot is on'), findsOneWidget);
+    expect(find.textContaining('IRNet turned on “AndroidShare_5521”'), findsOneWidget);
+    expect(find.text('Password: q7w8e9r0t1'), findsOneWidget);
+    expect(find.text('Hotspot settings'), findsNothing);
+    final invite = ShareInvite.parse(tester.widget<QrCodeView>(find.byType(QrCodeView)).data)!;
+    expect(invite.wifi, _ownWifi);
+    await _shot(tester, 'share_phone_add_device_hotspot');
+
+    // Starting.
+    host.report(const ShareHotspotStatus(state: 'starting'));
+    await settle(tester);
+    expect(inDialog('Turning this phone\'s hotspot on…'), findsOneWidget);
+
+    // Not allowed yet (Android 12 and older ask for location access).
+    host
+      ..access = const HotspotAccess(permission: 'notDetermined', needsLocation: true)
+      ..report(const ShareHotspotStatus(state: 'failed', reason: 'permission'));
+    await tester.pump();
+    await tester.runAsync(() => share.ensureHotspot());
+    await settle(tester);
+    expect(inDialog('Let IRNet turn on a hotspot'), findsOneWidget);
+    expect(find.textContaining('IRNet never reads where you are'), findsOneWidget);
+    await _shot(tester, 'share_phone_add_device_hotspot_allow');
+
+    // Location off.
+    host
+      ..access = const HotspotAccess(permission: 'granted', needsLocation: true, locationOn: false)
+      ..report(const ShareHotspotStatus(state: 'failed', reason: 'location'));
+    await settle(tester);
+    expect(inDialog('Turn on Location'), findsOneWidget);
+    expect(inDialog('Location settings'), findsOneWidget);
+    await _shot(tester, 'share_phone_add_device_hotspot_location');
+
+    // The phone's own hotspot is on: that one, by hand.
+    host.report(const ShareHotspotStatus(state: 'failed', reason: 'busy'));
+    await settle(tester);
+    expect(find.textContaining('This phone\'s own hotspot is on'), findsOneWidget);
+    expect(inDialog('Hotspot settings'), findsOneWidget);
+
+    // Allowed: on.
+    host
+      ..access = const HotspotAccess(permission: 'notDetermined')
+      ..onRequest = const HotspotAccess(permission: 'granted')
+      ..report(const ShareHotspotStatus(state: 'failed', reason: 'permission'));
+    await tester.pump();
+    await tester.runAsync(() => share.ensureHotspot());
+    await settle(tester);
+    expect(find.textContaining('Nearby devices'), findsOneWidget);
+    host.hotspot = const ShareHotspotStatus(state: 'on', wifi: _ownWifi);
+    await tester.tap(inDialog('Allow'));
+    await settle(tester, () => share.hotspot.on);
+    expect(inDialog('This phone\'s hotspot is on'), findsOneWidget);
+
+    // A device without IRNet: the hotspot's own Wi-Fi QR code.
+    await tester.tap(inDialog('No IRNet on it?'));
+    await settle(tester);
+    expect(find.text('This phone\'s hotspot'), findsOneWidget);
+    expect(find.text('Its camera joins it from this code.'), findsOneWidget);
+    expect(tester.widgetList<QrCodeView>(find.byType(QrCodeView)).map((q) => q.data),
+        contains('WIFI:T:WPA;S:AndroidShare_5521;P:q7w8e9r0t1;;'));
+    await _shot(tester, 'share_phone_no_irnet_hotspot');
+    await tester.tap(find.descendant(of: find.byType(AlertDialog).last, matching: find.text('Cancel')));
+    await settle(tester);
+    await tester.tap(inDialog('Done'));
+    await settle(tester);
+    await tester.runAsync(share.closePairing);
+
+    // Scanning another phone's QR code: its hotspot is joined first.
+    await tester.runAsync(() => bloc.v2ray.disconnect());
+    final sara = WgKeys.generate().publicKey;
+    final context = tester.element(find.byType(VpnSection));
+    unawaited(showJoinShareDialog(context,
+        invite: ShareInvite(
+            code: '730114',
+            hostId: sara,
+            hostName: 'Sara’s phone',
+            addresses: ['192.168.43.1'],
+            wifi: const ShareWifi(ssid: 'AndroidShare_7710', pass: 'z9y8x7w6v5'))));
+    await settle(tester, () => host.joins.isNotEmpty);
+    expect(inDialog('Joining “AndroidShare_7710”…'), findsOneWidget);
+    expect(find.text('The sharing device\'s hotspot. Tap Connect if Android asks.'), findsOneWidget);
+    await _shot(tester, 'share_phone_join_hotspot');
+    host.joins.single.complete(const WifiJoin(joined: true, addresses: ['192.168.43.20/24'], gateway: '192.168.43.1'));
+    await settle(tester, () => client.pending.isNotEmpty);
+    expect(inDialog('Pairing with Sara’s phone…'), findsOneWidget);
+    client.pending.removeAt(0).complete(
+        PairingGrant(hostId: sara, hostName: 'Sara’s phone', address: '10.250.77.5', port: 51820));
+    await settle(tester, () => bloc.v2ray.value.connection.isConnected && host.releases.isNotEmpty);
+    expect(find.textContaining('“Shared from Sara’s phone” is added'), findsOneWidget);
+    expect(host.releases, [false], reason: 'the VPN holds the hotspot now');
+    final used = bloc.v2ray.value.profiles.firstWhere((p) => p.share?.hostId == sara);
+    expect(used.share?.wifi, const ShareWifi(ssid: 'AndroidShare_7710', pass: 'z9y8x7w6v5'));
+    await tester.tap(inDialog('Done'));
+    await settle(tester);
+    await tearDownShare(tester);
+  });
+
+  testWidgets('phone: a hotspot Android turned off is said on the Share tab, and turned on again from there',
+      (tester) async {
+    debugShareAsPhone = true;
+    addTearDown(() => debugShareAsPhone = null);
+    final host = _PhoneHost();
+    await setUpShare(tester, host: host);
+    await pumpPage(tester, const Size(390, 1500), compact: true);
+    expect(find.text('This phone\'s hotspot turned off'), findsNothing);
+
+    // Android ends one no device uses; sharing itself goes on.
+    host.report(const ShareHotspotStatus(state: 'off', reason: 'stopped'));
+    await settle(tester);
+    expect(find.text('This phone\'s hotspot turned off'), findsOneWidget);
+    expect(find.text('Sharing IRNet\'s VPN'), findsOneWidget);
+    await _shot(tester, 'share_phone_hotspot_off');
+
+    // Its button opens Add a device, which turns it on and shows its code.
+    host.hotspot = const ShareHotspotStatus(state: 'on', wifi: _ownWifi);
+    await tester.tap(find.text('Turn it on'));
+    await settle(tester, () => share.code != null && share.hotspot.on);
+    expect(inDialog('This phone\'s hotspot is on'), findsOneWidget);
+    expect(find.text('This phone\'s hotspot turned off'), findsNothing);
+
+    // A code runs out after a while; the window says so and makes another.
+    final code = share.code;
+    await tester.runAsync(share.closePairing);
+    await settle(tester);
+    expect(find.text('The code ran out: each one works for 10 minutes.'), findsOneWidget);
+    expect(find.textContaining('The code works while'), findsNothing);
+    expect(find.byType(QrCodeView), findsNothing);
+    await _shot(tester, 'share_phone_code_ran_out');
+    await tester.tap(inDialog('Show a new code'));
+    await settle(tester, () => share.code != null);
+    expect(share.code, isNot(code));
+    expect(find.byType(QrCodeView), findsOneWidget);
+
+    // Off because sharing is off, or not allowed: not this.
+    host.report(const ShareHotspotStatus(state: 'failed', reason: 'busy'));
+    await tester.pump();
+    expect(share.hotspotWentOff, isFalse);
+  });
+
   testWidgets('desktop: sharing this computer\'s VPN', (tester) async {
     debugShareAsPhone = false;
     addTearDown(() => debugShareAsPhone = null);
     await setUpShare(tester);
     await pumpPage(tester, const Size(760, 1300), compact: false);
-    expect(find.textContaining('this computer\'s normal internet'), findsOneWidget);
+    expect(find.textContaining('through this computer\'s VPN'), findsOneWidget);
     expect(find.text('Scan QR code'), findsNothing);
     expect(find.text('Enter code'), findsOneWidget);
     await _shot(tester, 'share_desktop_on');
