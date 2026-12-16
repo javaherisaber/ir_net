@@ -19,6 +19,13 @@ import io.flutter.plugin.common.MethodChannel
 class AlertNotifier(private val context: Context) : MethodChannel.MethodCallHandler {
     companion object {
         private const val CHANNEL_ID = "irnet_alerts"
+
+        /** The app's id for alerts about the VPN dropping (v2ray_bloc.dart). */
+        const val VPN_STATE = "vpn-state"
+
+        /** Removes the alert shown with [id], if it's still there. */
+        fun cancel(context: Context, id: String) =
+            NotificationManagerCompat.from(context).cancel(id.hashCode())
     }
 
     init {
@@ -32,6 +39,11 @@ class AlertNotifier(private val context: Context) : MethodChannel.MethodCallHand
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method == "cancel") {
+            call.argument<String>("id")?.let { cancel(context, it) }
+            result.success(null)
+            return
+        }
         if (call.method != "show") {
             result.notImplemented()
             return

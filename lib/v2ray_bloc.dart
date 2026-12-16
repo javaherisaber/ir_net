@@ -339,6 +339,7 @@ class V2rayBloc {
           ),
         ));
         _startWatching();
+        _clearVpnAlert();
         onConnectionChanged?.call();
         unawaited(_serial(_enforceKillSwitch));
         unawaited(_checkApplied());
@@ -506,8 +507,17 @@ class V2rayBloc {
     _endReconnecting();
     _emit(value.copyWith(connection: c.withReconnecting(false)));
     _startWatching();
-    if (announced) _notify('VPN reconnected', 'Connected to ${c.profileName ?? 'the VPN'}.', id: 'vpn-state');
+    if (AppNotifier.canCancel) {
+      _clearVpnAlert();
+    } else if (announced) {
+      _notify('VPN reconnected', 'Connected to ${c.profileName ?? 'the VPN'}.', id: 'vpn-state');
+    }
   }
+
+  /// The VPN is back: takes the alert about its drop away (Android), however
+  /// it came back. The alert may be from before IRNet was last closed, or
+  /// from before notifications were turned off.
+  void _clearVpnAlert() => unawaited(AppNotifier.cancel('vpn-state'));
 
   /// Forgets the reconnect in progress (it ended, or the user took over).
   void _endReconnecting() {
@@ -1052,6 +1062,8 @@ class V2rayBloc {
         ),
       ));
       _startWatching();
+      // A reconnect isn't over until the VPN answers (see [_reconnected]).
+      if (!still()) _clearVpnAlert();
       _logConnect(mode, auto: group != null, reconnect: auto, ok: true);
       unawaited(engine.lookUpAhead(value.profiles).catchError((_) {}));
     } catch (e) {

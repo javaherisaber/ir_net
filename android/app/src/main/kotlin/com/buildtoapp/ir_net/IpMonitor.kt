@@ -462,6 +462,10 @@ object IpMonitor {
         vpnConnected = connected
         refused = null
         app?.let { VpnTileService.refresh(it) }
+        // Connected with the app closed (the tile): the alert about the last
+        // drop is over. The app, when it runs, removes it itself, once the
+        // VPN also answers.
+        if (connected && dart == null) app?.let { AlertNotifier.cancel(it, AlertNotifier.VPN_STATE) }
         Log.i(TAG, "IRNet VPN ${if (connected) "connected" else "disconnected"}")
         // Its local proxy goes with it; the app (or its saved record) names the new one.
         if (!connected) setProxy(null)

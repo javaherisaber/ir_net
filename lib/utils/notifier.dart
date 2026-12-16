@@ -35,6 +35,25 @@ class AppNotifier {
     }
   }
 
+  /// Replaced in tests, which then run as if on Android.
+  @visibleForTesting
+  static Future<void> Function(String id)? cancelOverride;
+
+  /// Whether [cancel] can take a notification back. Only on Android, where
+  /// one stays in the shade until it's swiped away.
+  static bool get canCancel => cancelOverride != null || (!kIsWeb && Platform.isAndroid);
+
+  /// Removes the notification shown with [id], if it's still there.
+  static Future<void> cancel(String id) async {
+    if (cancelOverride != null) return cancelOverride!(id);
+    if (!canCancel) return;
+    try {
+      await _channel.invokeMethod<void>('cancel', {'id': id});
+    } catch (e) {
+      debugPrint('Removing a notification failed: $e');
+    }
+  }
+
   /// Shows even when the app isn't allowed to post its own notifications.
   static Future<void> _appleScript(String title, String body) async {
     String q(String s) => '"${s.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}"';
