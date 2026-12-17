@@ -1071,6 +1071,16 @@ class V2rayBloc {
       if (!still()) _clearVpnAlert();
       _logConnect(mode, auto: group != null, reconnect: auto, ok: true);
       unawaited(engine.lookUpAhead(value.profiles).catchError((_) {}));
+    } on VpnCancelled {
+      // Disconnect, or another Connect, ended it while it waited for a
+      // shared VPN's hotspot (the VPN before is off by then: a change to such
+      // a VPN stops it). That one is queued next and takes over from here: no
+      // failure, and no drop to bring back. Not idle, so a Disconnect still
+      // stops what the engine started, and not connected, so a Connect
+      // doesn't take it for a change.
+      _emit(value.copyWith(
+        connection: V2rayConnection(phase: ConnectionPhase.connecting, profileId: targetId, profileName: targetName),
+      ));
     } catch (e) {
       final error = e is VpnException ? e.message : e.toString();
       // A reconnect can't fix it (a shared VPN's hotspot can't be joined).

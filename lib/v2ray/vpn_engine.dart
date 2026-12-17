@@ -44,6 +44,12 @@ class VpnRevoked extends VpnException {
   const VpnRevoked(super.message);
 }
 
+/// [VpnEngine.cancelConnect] ended the connect: Disconnect or another
+/// Connect came while it waited. The VPN is off.
+class VpnCancelled extends VpnException {
+  const VpnCancelled() : super('The connect was cancelled');
+}
+
 /// Something the engine reports on its own.
 sealed class EngineEvent {
   const EngineEvent();
@@ -184,7 +190,7 @@ abstract class VpnEngine {
   Future<EngineSession> connect(List<V2rayProfile> profiles, ConnectOptions options);
 
   /// Ends a [connect] that still waits for the VPN to come up (Android): it
-  /// throws at once. Nothing otherwise.
+  /// throws [VpnCancelled] at once. Nothing otherwise.
   void cancelConnect();
 
   Future<void> disconnect();
@@ -1377,6 +1383,7 @@ class AndroidVpnEngine implements VpnEngine {
       await plugin.stopV2Ray();
       // A shared VPN's hotspot can't be joined: a reconnect can't fix that.
       if (result == _StartResult.failed && error != null) throw VpnException(error, lasting: true);
+      if (result == _StartResult.cancelled) throw const VpnCancelled();
       throw const VpnException('The VPN didn\'t come up. The server may be unreachable or the config wrong.');
     }
     _running = true;

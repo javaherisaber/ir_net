@@ -92,7 +92,7 @@ class FakeEngine implements VpnEngine {
     final waiting = _held;
     if (waiting != null && !waiting.isCompleted) {
       hold = null;
-      waiting.completeError(const VpnException('cancelled'));
+      waiting.completeError(const VpnCancelled());
     }
   }
 

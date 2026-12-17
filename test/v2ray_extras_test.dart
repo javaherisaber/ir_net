@@ -630,6 +630,53 @@ PersistentKeepalive = 25
       expect(engine.connects.single.profiles.single.id, u);
     });
 
+    test('Disconnect while switching to a shared VPN that still joins its hotspot is no drop', () async {
+      await bloc.setAutoReconnect(true);
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T\ntrojan://pw@u.example.com:443?security=tls#U');
+      final t = bloc.value.profiles.firstWhere((p) => p.name == 'T').id;
+      final u = bloc.value.profiles.firstWhere((p) => p.name == 'U').id;
+      await bloc.connect(t);
+      expect(bloc.value.connection.isConnected, isTrue);
+      notes.clear();
+      final reconnecting = <bool>[];
+      final watch = bloc.state.listen((v) => reconnecting.add(v.connection.reconnecting));
+
+      // The engine stops T to join U's hotspot (a share over a hotspot isn't
+      // changed in place), and Disconnect comes while it joins.
+      engine.hold = Completer<void>();
+      final change = bloc.connect(u);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await bloc.toggle().timeout(const Duration(seconds: 1));
+      await change;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await watch.cancel();
+      expect(bloc.value.connection.phase, ConnectionPhase.disconnected);
+      expect(bloc.value.connection.error, isNull);
+      expect(reconnecting, everyElement(isFalse), reason: 'the user stopped it: nothing to bring back');
+      expect(notes, isEmpty);
+      expect(engine.attempts, 2, reason: 'T, then U, and no reconnect');
+      expect(engine.disconnects, 1, reason: 'Disconnect still stops what the engine started for U');
+    });
+
+    test('another Connect while switching to a shared VPN that joins its hotspot replaces it quietly', () async {
+      await bloc.setAutoReconnect(true);
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T\ntrojan://pw@u.example.com:443?security=tls#U');
+      final t = bloc.value.profiles.firstWhere((p) => p.name == 'T').id;
+      final u = bloc.value.profiles.firstWhere((p) => p.name == 'U').id;
+      await bloc.connect(t);
+      notes.clear();
+      engine.hold = Completer<void>();
+      unawaited(bloc.connect(u));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await bloc.connect(t).timeout(const Duration(seconds: 1));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(bloc.value.connection.isConnected, isTrue);
+      expect(bloc.value.connection.profileId, t);
+      expect(bloc.value.connection.reconnecting, isFalse);
+      expect(notes, isEmpty);
+      expect(engine.attempts, 3);
+    });
+
     test('turning auto-reconnect off stops a reconnect in progress', () async {
       fastRetries();
       await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
