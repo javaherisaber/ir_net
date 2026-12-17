@@ -1,3 +1,10 @@
+# Unreleased
+- [windows][macOS][linux][android] fix your real IP showing for a few seconds when you changed a VPN setting (apps that skip the VPN, only these apps, rules, bypass LAN, fragment, the mode) or switched servers while connected: the VPN now stays up until the new settings are in use, and goes on as before when they don't work
+- [windows][macOS][linux][android] fix a VPN setting changed while connecting not being used until the next connect
+- [windows][macOS][linux][android] fix apps from "Apps that skip the VPN" still skipping it in "Only these apps" mode before any were chosen
+- [android] fix the Quick Settings tile connecting with settings you had changed since
+- [windows] fix Tunnel mode and the kill switch failing with "The tunnel task did not answer"
+
 # 2.4.0
 - [all] Connection shield no longer reads your device's location: it only checks whether location services are on, and the "Use device location" option is gone
 - [all] add a "How to fix" panel to Connection shield findings marked Review or Exposed, with why it matters, steps for your platform and connection mode, and buttons for the fixes the device can do

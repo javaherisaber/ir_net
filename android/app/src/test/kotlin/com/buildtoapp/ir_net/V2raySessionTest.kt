@@ -125,4 +125,20 @@ class V2raySessionTest {
         assertFalse(session.isOver(after))
         assertTrue(session.isCurrent(after))
     }
+
+    @Test
+    fun `a change of settings keeps the session, so the VPN's reports still count`() {
+        // Patch 8: the running VPN takes the new config, under the session
+        // it runs (V2rayConnectionCoordinator.replace sends current()).
+        assertEquals(V2raySession.NONE, session.current())
+        val running = start()
+        assertTrue(report(running, connected = true))
+        assertEquals(running, session.current())
+        assertTrue(report(running, connected = true))
+        // It's gone when the change gets there: its "disconnected" under the
+        // same id counts, and ends it.
+        assertTrue(report(running, connected = false))
+        assertEquals(V2raySession.NONE, session.current())
+        assertFalse(session.isRunning())
+    }
 }

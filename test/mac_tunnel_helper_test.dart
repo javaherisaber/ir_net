@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ir_net/v2ray/elevated_core.dart';
 import 'package:ir_net/v2ray/mac_tunnel_helper.dart';
 import 'package:ir_net/v2ray/share_link.dart';
 import 'package:ir_net/v2ray/xray_config.dart';
@@ -58,6 +59,7 @@ void main() {
 
   tearDown(() async {
     await Process.run('/bin/sh', [helper, 'stop'], environment: env);
+    await Process.run('/bin/sh', [helper, 'stop', '--second'], environment: env);
     await root.delete(recursive: true);
   });
 
@@ -131,6 +133,33 @@ void main() {
     // Starting again stopped the earlier core (allow a moment for it to be reaped).
     await _until(() => !Process.killPid(secondPid!, ProcessSignal.sigcont));
     await third.stop();
+  });
+
+  test('a new tunnel runs beside the one it replaces; DNS goes back once, after the last', () async {
+    final h = tunnelHelper();
+    Future<ControlDirInstance> start(TunnelSlot slot) async {
+      final i = await h.startCore(
+          config: tunnelConfig(), assetDir: root.path, dnsServices: const ['Wi-Fi'], slot: slot);
+      await _until(() => i.pid != null);
+      return i;
+    }
+
+    List<String> restores() => calls.readAsLinesSync().where((l) => l == '-setdnsservers Wi-Fi Empty').toList();
+
+    final first = await start(TunnelSlot.first);
+    final second = await start(TunnelSlot.second);
+    expect(first.hasExited, isFalse, reason: 'the old one stays while the new one starts');
+    expect(calls.readAsLinesSync().where((l) => l.startsWith('-getdnsservers')), hasLength(1),
+        reason: 'by then DNS points into the tunnel: not the user\'s');
+    await first.stop();
+    expect(second.hasExited, isFalse);
+    expect(restores(), isEmpty, reason: 'DNS would leave beside the new tunnel');
+
+    final third = await start(TunnelSlot.first);
+    await second.stop();
+    expect(restores(), isEmpty);
+    await third.stop();
+    expect(restores(), hasLength(1));
   });
 
   test('refuses configs IRNet would never send', () async {

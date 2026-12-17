@@ -122,6 +122,31 @@ example app, docs and Gradle wrapper are left out.
    never does that: `V2rayBloc` queues its connects, and each waits for the
    VPN's first report.
 
+8. **New settings without a gap** (`startV2Ray(session:, replace:)`,
+   `V2rayConnectionCoordinator.replace`, `V2rayVPNService.replace`,
+   `V2rayCoreManager.stopLoopForReplacement` / `startReplacement` /
+   `onReplaced`): upstream stops the VPN before starting it with another
+   config, and for those seconds every app's traffic leaves with the phone's
+   own address. With `replace`, a running VPN takes the config over in place:
+   - only the core and tun2socks stop; the VPN interface stays and catches
+     the traffic, which waits;
+   - `buildTun` establishes the new interface (with the new app lists and
+     routes) before it closes the old one;
+   - when the new config doesn't start, the previous one runs again.
+
+   The status broadcasts carry `REQUEST` (IRNet's id for the start or change
+   they are about, `startV2Ray(session:)`) and `REFUSED` (the one that
+   didn't start), so IRNet can tell the old config's reports from the new
+   one's. Without a running VPN the service answers DISCONNECTED for that
+   request, and IRNet starts it normally.
+   A change keeps the running VPN's session (patch 7): `replace` carries
+   the session the app follows, which the VPN goes on reporting, so its
+   reports aren't taken for an old session's. The core's stop and start
+   take turns with the others (`CORE_LOCK`), and go through the hotspot
+   relay (patch 6): it starts for a config that has one and closes for one
+   that hasn't. IRNet still stops and starts the VPN to switch to a share
+   over a hotspot, which needs a minute to join.
+
 ## Updating
 
 When moving to a newer flutter_v2ray, copy its `lib/`, `android/` (minus

@@ -1019,7 +1019,9 @@ class _JoinedShareRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = connection;
     final mine = c.profileId == profile.id;
-    final (String status, Color color) = !mine
+    final (String status, Color color) = c.changing && c.changingTo == profile.id && !mine
+        ? ('Connecting…', AppColors.accent)
+        : !mine
         ? ('Not in use', AppColors.text3)
         : c.isConnected && !c.reconnecting
             ? ('Connected', AppColors.good)
@@ -1062,7 +1064,7 @@ class _JoinedShareRow extends StatelessWidget {
                   label: 'Connect',
                   kind: AppButtonKind.ghostAccent,
                   height: 32,
-                  onPressed: c.isBusy ? null : () => bloc.v2ray.connect(profile.id),
+                  onPressed: c.isBusy || c.changing ? null : () => bloc.v2ray.connect(profile.id),
                 ),
         ],
       ),
@@ -1313,16 +1315,18 @@ class _JoinedStatus extends StatelessWidget {
         final List<Widget> now;
         if (mine && c.isConnected && !c.reconnecting) {
           now = [_line(done, AppColors.good, 'Connected. This $_self now goes online through it.')];
-        } else if (mine && c.isOn) {
+        } else if ((mine && c.isOn) || c.changingTo == profile.id) {
           now = [
             _line(const CircularProgressIndicator(strokeWidth: 2), AppColors.text,
                 c.reconnecting ? 'Reconnecting to it…' : 'Connecting to it…'),
           ];
         } else {
-          final failed = mine && c.phase == ConnectionPhase.failed;
+          // A VPN that was on stays on with its own config when it can't
+          // change to this one.
+          final failed = (mine && c.phase == ConnectionPhase.failed) || c.changeError != null;
           now = [
             _line(Icon(failed ? Icons.error_outline : Icons.info_outline, size: 18, color: failed ? AppColors.bad : AppColors.text2),
-                failed ? AppColors.bad : AppColors.text2, failed ? (c.error ?? 'Couldn\'t connect.') : 'Not connected.'),
+                failed ? AppColors.bad : AppColors.text2, failed ? (c.changeError ?? c.error ?? 'Couldn\'t connect.') : 'Not connected.'),
             const SizedBox(height: 12),
             Align(
               alignment: Alignment.centerLeft,

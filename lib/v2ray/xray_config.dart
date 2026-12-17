@@ -9,6 +9,17 @@ import 'share_link.dart';
 /// reachable by every app on the device).
 typedef ProxyAuth = ({String user, String pass});
 
+/// Desktop Tunnel mode: a running tunnel is changed by starting the next one
+/// beside it, in the other slot (its own adapter, address and routes), and
+/// stopping the old one once the new one has the traffic. Stopping first would
+/// leave every app outside the VPN until the new tunnel is up.
+enum TunnelSlot {
+  first,
+  second;
+
+  TunnelSlot get other => this == first ? second : first;
+}
+
 /// Builds Xray-core JSON configs from [V2rayProfile]s. Field names follow
 /// Xray v26 (infra/conf): RAW/XHTTP naming, no allowInsecure, REALITY
 /// "publicKey"/"shortId".
@@ -433,7 +444,12 @@ class XrayConfigBuilder {
   /// [hosts] pins the servers' names to addresses looked up before the
   /// tunnel came up, so resolving them never needs the tunnel itself. An
   /// HTTP inbound on [httpPort] tells IRNet the core is up (and serves its
-  /// health checks).
+  /// health checks). It has no tag: Xray starts inbounds with a tag first, in
+  /// any order, and those without one after them, so once it answers, the
+  /// TUN has its routes and it's safe to stop the tunnel before it.
+  ///
+  /// [slot]: a running tunnel is changed by starting the next one beside it
+  /// in the other slot, see [TunnelSlot].
   ///
   /// [os] is windows, macos or linux. On Windows the TUN adapter carries
   /// the DNS servers and WFP filters keep DNS from leaking past it; on Linux
@@ -452,6 +468,7 @@ class XrayConfigBuilder {
     List<String> bypassApps = const [],
     List<String> onlyApps = const [],
     ShareEntry? shareEntry,
+    TunnelSlot slot = TunnelSlot.first,
   }) {
     // Where system DNS can't be captured, let the proxy see the sniffed
     // name rather than an address a poisoned resolver may have handed out.
@@ -482,11 +499,11 @@ class XrayConfigBuilder {
           'port': 0,
           'protocol': 'tun',
           'settings': {
-            if (os == 'windows') 'name': 'IRNet',
-            if (os == 'linux') 'name': 'irnet0',
+            if (os == 'windows') 'name': slot == TunnelSlot.first ? 'IRNet' : 'IRNet 2',
+            if (os == 'linux') 'name': slot == TunnelSlot.first ? 'irnet0' : 'irnet1',
             'mtu': 1500,
-            'gateway': tunGateway,
-            'autoSystemRoutingTable': ['0.0.0.0/0', '::/0'],
+            'gateway': slot == TunnelSlot.first ? tunGateway : tunGateway2,
+            'autoSystemRoutingTable': tunRoutes(os, slot),
             if (os == 'windows') 'dns': tunDnsServers,
             if (os == 'windows') 'autoSystemWfpBlockLeak': ['dns', 'misconfigtun'],
             if (os == 'linux' && linuxResolved) 'autoSystemDnsToGateway': true,
@@ -498,7 +515,6 @@ class XrayConfigBuilder {
           },
         },
         {
-          'tag': 'http',
           'listen': '127.0.0.1',
           'port': httpPort,
           'protocol': 'http',
@@ -663,6 +679,44 @@ class XrayConfigBuilder {
 
   /// The TUN's point-to-point network (Xray's own macOS/FreeBSD default).
   static const tunGateway = ['169.254.10.1/30'];
+
+  /// The same for [TunnelSlot.second].
+  static const tunGateway2 = ['169.254.10.5/30'];
+
+  /// The routes that bring everything into the TUN. Two tunnels that overlap
+  /// must not share one (the second would fail to add it), and the one with
+  /// the smaller networks gets the traffic. Either set covers everything, so
+  /// no packet finds another way out whichever of them stops.
+  ///
+  /// Xray picks the interface for its own connections from the default
+  /// routes. Linux tunnels have none in either slot, so that a new core
+  /// never connects through the tunnel it replaces; macOS cores split the
+  /// default route by themselves. Windows keeps a real default route in the
+  /// first slot, which is what makes it report the tunnel as online.
+  static List<String> tunRoutes(String os, TunnelSlot slot) {
+    const halves = ['0.0.0.0/1', '128.0.0.0/1', '::/1', '8000::/1'];
+    final first = slot == TunnelSlot.first;
+    return switch (os) {
+      'linux' => first
+          ? halves
+          : const [
+              '0.0.0.0/2', '64.0.0.0/2', '128.0.0.0/2', '192.0.0.0/2', //
+              '::/2', '4000::/2', '8000::/2', 'c000::/2',
+            ],
+      // Xray turns a macOS default route into 1.0.0.0/8, 2.0.0.0/7, 4.0.0.0/6
+      // and so on; these are the halves of those.
+      'macos' when !first => const [
+          '1.0.0.0/9', '1.128.0.0/9', '2.0.0.0/8', '3.0.0.0/8', '4.0.0.0/7', '6.0.0.0/7', //
+          '8.0.0.0/6', '12.0.0.0/6', '16.0.0.0/5', '24.0.0.0/5', '32.0.0.0/4', '48.0.0.0/4',
+          '64.0.0.0/3', '96.0.0.0/3', '128.0.0.0/2', '192.0.0.0/2',
+          '100::/9', '180::/9', '200::/8', '300::/8', '400::/7', '600::/7', //
+          '800::/6', 'c00::/6', '1000::/5', '1800::/5', '2000::/4', '3000::/4',
+          '4000::/3', '6000::/3', '8000::/2', 'c000::/2',
+        ],
+      'windows' when !first => halves,
+      _ => const ['0.0.0.0/0', '::/0'],
+    };
+  }
 
   /// System DNS servers while tunnelled; they sit behind the TUN's routes, so
   /// their queries reach Xray's DNS rather than the network.

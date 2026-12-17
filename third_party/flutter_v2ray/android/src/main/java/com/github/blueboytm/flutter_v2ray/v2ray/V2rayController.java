@@ -85,6 +85,20 @@ public class V2rayController {
                                   final ArrayList<String> allowed_apps,
                                   final ArrayList<String> bypass_subnets,
                                   final AppConfigs.V2RAY_CONNECTION_MODES mode) {
+        StartV2ray(context, remark, config, blocked_apps, allowed_apps, bypass_subnets, mode, null, false);
+    }
+
+    /**
+     * IRNet patch 8: [session] names this start in the status broadcasts (as
+     * "REQUEST"), and [replace] hands it to the running VPN instead of
+     * stopping that one first.
+     */
+    public static void StartV2ray(final Context context, final String remark, final String config,
+                                  final ArrayList<String> blocked_apps,
+                                  final ArrayList<String> allowed_apps,
+                                  final ArrayList<String> bypass_subnets,
+                                  final AppConfigs.V2RAY_CONNECTION_MODES mode,
+                                  final String session, final boolean replace) {
         final com.github.blueboytm.flutter_v2ray.v2ray.utils.V2rayConfig parsed =
                 Utilities.parseV2rayJsonFile(remark, config, blocked_apps, bypass_subnets);
         if (parsed == null) {
@@ -92,8 +106,13 @@ public class V2rayController {
             return;
         }
         parsed.ALLOWED_APPS = allowed_apps;
+        if (session != null) parsed.REQUEST = session;
         String signature = mode + ":" + remark + ":" + parsed.V2RAY_FULL_JSON_CONFIG
                 + ":" + blocked_apps + ":" + allowed_apps + ":" + bypass_subnets;
+        if (replace && mode == AppConfigs.V2RAY_CONNECTION_MODES.VPN_TUN) {
+            V2rayConnectionCoordinator.replace(context, parsed);
+            return;
+        }
         V2rayConnectionCoordinator.start(context, parsed, mode, signature);
     }
 

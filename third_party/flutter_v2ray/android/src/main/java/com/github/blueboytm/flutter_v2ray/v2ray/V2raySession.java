@@ -47,6 +47,11 @@ public final class V2raySession {
         current = NONE;
     }
 
+    /** The session running, or [NONE]. */
+    public synchronized long current() {
+        return current;
+    }
+
     /** What a stop covers: every session up to this one. */
     public synchronized long over() {
         return over;

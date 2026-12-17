@@ -40,6 +40,40 @@ void main() {
         contains('strings(record, "allowedApps")'));
   });
 
+  test('a running VPN takes new settings in place, without its interface going away', () {
+    const dir = 'third_party/flutter_v2ray/android/src/main/java/com/github/blueboytm/flutter_v2ray';
+    final service = File('$dir/v2ray/services/V2rayVPNService.java').readAsStringSync();
+    // The new interface first: closing the old one before leaves every app
+    // outside the VPN in between.
+    final build = service.substring(service.indexOf('private boolean buildTun('));
+    final establish = build.indexOf('builder.establish()');
+    expect(establish, greaterThan(0));
+    expect(build.indexOf('closeQuietly(old)'), greaterThan(establish));
+    expect(build.substring(0, establish), isNot(contains('.close()')));
+    // And no teardown while one replaces the other.
+    final swap = service.substring(service.indexOf('private boolean swapCore('), service.indexOf('private void reportGone('));
+    expect(swap, contains('stopLoopForReplacement()'));
+    expect(swap, isNot(contains('stopAllProcess')));
+    expect(swap, isNot(contains('mInterface = null')));
+
+    final coordinator = File('$dir/v2ray/V2rayConnectionCoordinator.java').readAsStringSync();
+    final replace = coordinator.substring(
+        coordinator.indexOf('public static void replace('), coordinator.indexOf('public static void stop('));
+    expect(replace, isNot(contains('stopBothAndThen')));
+    expect(replace, contains('requestedSignature = null'), reason: 'a normal start after it isn\'t a duplicate');
+    final core = File('$dir/v2ray/core/V2rayCoreManager.java').readAsStringSync();
+    expect(core, contains('putExtra("REQUEST"'));
+    expect(core, contains('putExtra("REFUSED"'));
+    // A change keeps the running session (patch 7): no new one is started
+    // for it, and the VPN takes on the one it runs.
+    expect(replace, isNot(contains('SESSION.start(')));
+    expect(replace, contains('config.SESSION = SESSION.current()'));
+    expect(service, contains('next.SESSION = previous.SESSION'));
+    expect(File('$dir/FlutterV2rayPlugin.java').readAsStringSync(), contains('call.argument("replace")'));
+    expect(File('android/app/src/main/kotlin/com/buildtoapp/ir_net/VpnStatusStream.kt').readAsStringSync(),
+        allOf(contains('getStringExtra("REQUEST")'), contains('getStringExtra("REFUSED")')));
+  });
+
   test('tun2socks uses the plain SOCKS inbound, not the share entry after it', () {
     final utilities = File('third_party/flutter_v2ray/android/src/main/java/com/github/blueboytm/'
             'flutter_v2ray/v2ray/utils/Utilities.java')
@@ -120,7 +154,7 @@ void main() {
     // What a stop closes is made under the lock the stop takes, after
     // asking whether it has come already. Made outside it, the VPN stayed
     // up with nothing behind it, and no later stop took it down.
-    for (final made in ['mInterface = builder.establish();', 'startedProcess = pb.start();', 'watchUnderlyingNetwork();\n']) {
+    for (final made in ['builder.establish();', 'startedProcess = pb.start();', 'watchUnderlyingNetwork();\n']) {
       final at = service.indexOf(made);
       expect(at, isNonNegative, reason: made);
       final lock = service.lastIndexOf('synchronized (this) {', at);

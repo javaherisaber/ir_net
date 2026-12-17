@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'elevated_core.dart';
+import 'xray_config.dart' show TunnelSlot;
 import 'xray_runner.dart';
 
 /// Password-free Tunnel mode (and kill switch) on Windows.
@@ -38,6 +39,11 @@ class WindowsTunnelTask {
 
   String get programDir => p.windows.join(_env['ProgramData'] ?? r'C:\ProgramData', 'IRNet');
   String get stateDir => p.windows.join(programDir, 'state');
+
+  /// The core's files: each slot has its own, so a new tunnel can come up
+  /// while the one it replaces still runs.
+  String slotDir(TunnelSlot slot) => slot == TunnelSlot.first ? stateDir : p.windows.join(stateDir, '2');
+  static String _stopFile(TunnelSlot slot) => slot == TunnelSlot.first ? 'stop' : 'stop-2';
   String get requestDir =>
       p.windows.join(_env['LOCALAPPDATA'] ?? p.windows.join(_env['USERPROFILE'] ?? '', 'AppData', 'Local'), 'IRNet',
           'tunnel');
@@ -149,10 +155,13 @@ Remove-Item -LiteralPath (Join-Path \$env:ProgramData 'IRNet') -Recurse -Force
 
   /// Asks the task to do [action]; returns what it reported (`ok`,
   /// `started`, or an error message) once it has.
-  Future<String> _request(String action, {Map<String, Object?> extra = const {}, String? config}) async {
+  Future<String> _request(String action,
+      {Map<String, Object?> extra = const {}, String? config, TunnelSlot? slot}) async {
     final dir = Directory(requestDir)..createSync(recursive: true);
     final id = '${DateTime.now().microsecondsSinceEpoch}';
-    for (final name in ['stop', 'config.json']) {
+    // Only the stop of the slot being started: another one's may not have
+    // been seen yet.
+    for (final name in [if (slot != null) _stopFile(slot), 'config.json']) {
       final f = File(p.windows.join(dir.path, name));
       if (f.existsSync()) f.deleteSync();
     }
@@ -175,15 +184,27 @@ Remove-Item -LiteralPath (Join-Path \$env:ProgramData 'IRNet') -Recurse -Force
     throw const XrayStartException('The tunnel task did not answer');
   }
 
-  Future<ControlDirInstance> startCore({required String config, required String assetDir, int? parentPid}) async {
-    final result = await _request('tunnel', extra: {'pid': parentPid ?? pid, 'assets': assetDir}, config: config);
+  Future<ControlDirInstance> startCore({
+    required String config,
+    required String assetDir,
+    int? parentPid,
+    TunnelSlot slot = TunnelSlot.first,
+  }) async {
+    final result = await _request('tunnel',
+        extra: {
+          'pid': parentPid ?? pid,
+          'assets': assetDir,
+          if (slot == TunnelSlot.second) 'slot': 2,
+        },
+        config: config,
+        slot: slot);
     if (result != 'started') throw XrayStartException(result);
-    return ControlDirInstance(Directory(stateDir), pidFile: 'pid', onStop: stopCore);
+    return ControlDirInstance(Directory(slotDir(slot)), pidFile: 'pid', onStop: () => stopCore(slot));
   }
 
-  Future<void> stopCore() async {
+  Future<void> stopCore([TunnelSlot slot = TunnelSlot.first]) async {
     try {
-      await File(p.windows.join(requestDir, 'stop')).writeAsString('stop');
+      await File(p.windows.join(requestDir, _stopFile(slot))).writeAsString('stop');
     } catch (_) {}
   }
 
@@ -256,7 +277,9 @@ function Test-Plain([string]$path) {
   while ($item) {
     if ($item.FullName.TrimEnd('\') -eq $profileDir) { return $true }
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
-    $item = if ($item.PSIsContainer) { $item.Parent } else { $item.Directory }
+    # By type: only what Get-Item returns has PSIsContainer, not the folders
+    # above it.
+    $item = if ($item -is [IO.DirectoryInfo]) { $item.Parent } else { $item.Directory }
   }
   return $false
 }
@@ -345,16 +368,29 @@ switch ($request.action) {
   default { Write-State $done 'unknown request'; exit 2 }
 }
 
+# Answers go to the common folder; the core's own files to its slot's, so two
+# tunnels can overlap while one replaces the other.
+$answers = $state
+$stop = 'stop'
+if ("$($request.slot)" -eq '2') {
+  $state = Join-Path $state '2'
+  $stop = 'stop-2'
+  New-Item -ItemType Directory -Force -Path $state | Out-Null
+}
+function Write-Answer([string]$value) {
+  Set-Content -LiteralPath (Join-Path $answers $done) -Value $value
+}
+
 # A new tunnel: clear what the last one left (not other requests' answers).
 foreach ($name in @('pid', 'exited', 'xray.log', 'xray.err', 'error.txt', 'config.json')) {
   Remove-Item -LiteralPath (Join-Path $state $name) -ErrorAction SilentlyContinue
 }
 $parent = 0
-if (-not [int]::TryParse([string]$request.pid, [ref]$parent)) { Write-State $done 'bad request'; exit 2 }
+if (-not [int]::TryParse([string]$request.pid, [ref]$parent)) { Write-Answer 'bad request'; exit 2 }
 $text = Read-Request 'config.json' 1000000
-if (-not $text) { Write-State $done 'The tunnel config is missing'; exit 2 }
+if (-not $text) { Write-Answer 'The tunnel config is missing'; exit 2 }
 $problem = Test-Config $text
-if ($problem) { Write-State $done "IRNet's helper refused the config: $problem"; exit 2 }
+if ($problem) { Write-Answer "IRNet's helper refused the config: $problem"; exit 2 }
 
 $conf = Join-Path $state 'config.json'
 $p = $null
@@ -372,16 +408,16 @@ try {
   $env:XRAY_LOCATION_ASSET = $assets
   $p = Start-Process -FilePath (Join-Path $program 'xray.exe') -ArgumentList ('run -c "' + $conf + '"') -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $state 'xray.log') -RedirectStandardError (Join-Path $state 'xray.err')
   Write-State 'pid' $p.Id
-  Write-State $done 'started'
+  Write-Answer 'started'
   while ($true) {
     Start-Sleep -Milliseconds 500
-    if (Test-Path -LiteralPath (Join-Path $requests 'stop')) { break }
+    if (Test-Path -LiteralPath (Join-Path $requests $stop)) { break }
     if (-not (Get-Process -Id $parent -ErrorAction SilentlyContinue)) { break }
     if ($p.HasExited) { break }
   }
 } catch {
   Write-State 'error.txt' $_.Exception.Message
-  if (-not (Test-Path -LiteralPath (Join-Path $state $done))) { Write-State $done $_.Exception.Message }
+  if (-not (Test-Path -LiteralPath (Join-Path $answers $done))) { Write-Answer $_.Exception.Message }
 } finally {
   # Xray's WFP filters live in a dynamic session and its Wintun adapter with
   # the process, so Windows removes both even when it is stopped this way.

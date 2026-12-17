@@ -45,13 +45,20 @@ public class V2rayVPNService extends VpnService implements V2rayServicesListener
     private HandlerThread stopCommandThread;
     private BroadcastReceiver stopCommandReceiver;
 
-    private ParcelFileDescriptor mInterface;
+    private volatile ParcelFileDescriptor mInterface;
     private volatile Process process;
     private volatile V2rayConfig v2rayConfig;
     private volatile boolean isRunning = false;
     private volatile boolean tunProcessStarted = false;
     private volatile boolean stoppingAllProcesses = false;
     private static final String TAG = "VPN_SERVICE";
+
+    // IRNet patch 8: a running VPN takes a new config in place (see replace()).
+    public static final String EXTRA_REPLACE = "REPLACE";
+    private final Object replaceLock = new Object();
+    private volatile boolean replacing = false;
+    /** Whether the last setup() built the VPN interface and its reader. */
+    private volatile boolean setUp = false;
 
     // IRNet patch, Xray TUN mode (V2rayConfig.XRAY_TUN): the interface Xray's
     // own connections leave by, and what follows the network as it changes.
@@ -111,6 +118,10 @@ public class V2rayVPNService extends VpnService implements V2rayServicesListener
             if (configToStart == null) {
                 Log.e(TAG, "Missing V2Ray configuration");
                 stopSelfResult(startId);
+                return START_NOT_STICKY;
+            }
+            if (intent.getBooleanExtra(EXTRA_REPLACE, false)) {
+                startReplacing(configToStart, startId);
                 return START_NOT_STICKY;
             }
             // A foreground service MUST call startForeground() promptly,
@@ -242,7 +253,16 @@ public class V2rayVPNService extends VpnService implements V2rayServicesListener
         // The next session waits for DAEMON_STOPPED after cleanup completes.
         new Thread(() -> {
             try {
-                V2rayCoreManager.getInstance().endSession(V2rayVPNService.this);
+                synchronized (replaceLock) {
+                    // IRNet patch 8: what a replacement under way still set
+                    // up after the cleanup above.
+                    isRunning = false;
+                    stopWatchingUnderlyingNetwork();
+                    stopTun2socks();
+                    closeQuietly(mInterface);
+                    mInterface = null;
+                    V2rayCoreManager.getInstance().endSession(V2rayVPNService.this);
+                }
             } catch (Exception e) {
                 Log.e(TAG, "Native core stop failed", e);
             } finally {
@@ -256,7 +276,157 @@ public class V2rayVPNService extends VpnService implements V2rayServicesListener
 
     private void setup() {
         final V2rayConfig config = v2rayConfig;
-        if (buildTun(config, true)) runTun2socks(config);
+        setUp = false;
+        if (buildTun(config, true)) {
+            runTun2socks(config);
+            setUp = tunProcessStarted;
+        }
+    }
+
+    // ─────────────── IRNet patch 8: new settings without a gap ───────────────
+
+    private void startReplacing(final V2rayConfig next, int startId) {
+        // startForegroundService() wants this in any case.
+        try {
+            V2rayCoreManager.showNotification(this, next);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Foreground promotion failed", e);
+        }
+        if (!isRunning || mInterface == null || stoppingAllProcesses) {
+            // It stopped meanwhile: IRNet starts it the normal way instead.
+            Log.w(TAG, "No running VPN to replace");
+            reportGone(next);
+            stopForeground(true);
+            stopSelfResult(startId);
+            return;
+        }
+        new Thread(() -> {
+            if (!replace(next)) {
+                reportGone(next);
+                stopAllProcess();
+            }
+        }, "V2Ray_Replace").start();
+    }
+
+    /**
+     * Runs [next] instead of the running config while the VPN stays up, so
+     * that no app's traffic leaves outside it in between: until the new core
+     * takes over, the old VPN interface goes on catching the traffic (which
+     * waits, unread), and Android moves the apps from the old interface to
+     * the new one without a gap (VpnService.Builder.establish).
+     *
+     * When [next] doesn't start, the previous config runs again and the
+     * status says which request was refused. False when neither runs.
+     *
+     * The session (patch 7) goes on: [next] takes the running one's, so the
+     * app's stops still end it, and its reports aren't taken for an old
+     * session's.
+     */
+    private boolean replace(final V2rayConfig next) {
+        synchronized (replaceLock) {
+            final V2rayConfig previous = v2rayConfig;
+            if (previous == null) return false;
+            next.SESSION = previous.SESSION;
+            final V2rayCoreManager manager = V2rayCoreManager.getInstance();
+            replacing = true;
+            try {
+                if (runInPlace(manager, next)) {
+                    manager.onReplaced(next, null);
+                    return true;
+                }
+                if (stoppingAllProcesses) return false;
+                Log.w(TAG, "The new config did not start; going back to the previous one");
+                if (!runInPlace(manager, previous)) return false;
+                manager.onReplaced(previous, next.REQUEST);
+                V2rayCoreManager.showNotification(this, previous);
+                return true;
+            } catch (RuntimeException e) {
+                // Only the notification is left to fail here.
+                Log.w(TAG, "Updating the notification failed", e);
+                return true;
+            } finally {
+                replacing = false;
+            }
+        }
+    }
+
+    private boolean runInPlace(V2rayCoreManager manager, V2rayConfig config) {
+        try {
+            return swapCore(manager, config) && !stoppingAllProcesses;
+        } catch (Exception e) {
+            Log.e(TAG, "Running the config in place failed", e);
+            return false;
+        }
+    }
+
+    private boolean swapCore(V2rayCoreManager manager, V2rayConfig config) throws Exception {
+        stopWatchingUnderlyingNetwork();
+        stopTun2socks();
+        // Before the interface it may be reading goes away.
+        manager.stopLoopForReplacement();
+        if (stoppingAllProcesses) return false;
+        v2rayConfig = config;
+        if (config.XRAY_TUN) {
+            outboundIface = physicalInterface();
+            if (!buildTun(config, false)) return false;
+            final int tunFd;
+            synchronized (this) {
+                // As in startXrayTun: a stop either came first, or finds it.
+                if (isStopped(config)) return false;
+                tunFd = mInterface.getFd();
+                watchUnderlyingNetwork();
+            }
+            return manager.startReplacement(
+                    withOutboundInterface(config.V2RAY_FULL_JSON_CONFIG, outboundIface), tunFd);
+        }
+        // The core calls startService() once it is up: setup() builds the new
+        // interface then.
+        setUp = false;
+        return manager.startReplacement(config.V2RAY_FULL_JSON_CONFIG, 0) && setUp;
+    }
+
+    /**
+     * Tells IRNet that [config] has no VPN to replace (any more). Under the
+     * session the app follows (patch 7), or it would take this for an old
+     * session's report and wait for nothing.
+     */
+    private void reportGone(V2rayConfig config) {
+        Intent gone = new Intent("V2RAY_CONNECTION_INFO");
+        gone.setPackage(getPackageName());
+        gone.putExtra("SERVICE_MODE", "VPN_TUN");
+        gone.putExtra("STATE", AppConfigs.V2RAY_STATES.V2RAY_DISCONNECTED);
+        gone.putExtra("SESSION", config.SESSION);
+        gone.putExtra("REQUEST", config.REQUEST);
+        gone.putExtra("REVOKED", V2rayCoreManager.getInstance().stopRevoked);
+        sendBroadcast(gone);
+    }
+
+    /** Stops tun2socks without its supervisor taking that for a crash. */
+    private void stopTun2socks() {
+        final Process running = process;
+        process = null;
+        tunProcessStarted = false;
+        if (running == null) return;
+        running.destroy();
+        try {
+            // Its control socket and the old interface are free once it's gone.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (!running.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) running.destroyForcibly();
+            } else {
+                running.waitFor();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void closeQuietly(ParcelFileDescriptor fd) {
+        if (fd == null) return;
+        try {
+            fd.close();
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to close a TUN interface", e);
+        }
     }
 
     /**
@@ -270,6 +440,8 @@ public class V2rayVPNService extends VpnService implements V2rayServicesListener
     private boolean buildTun(V2rayConfig v2rayConfig, boolean excludeApps) {
         Intent prepare_intent = prepare(this);
         if (prepare_intent != null) {
+            // IRNet patch: never "connected" without a VPN.
+            if (!replacing) stopAllProcess();
             return false;
         }
         Builder builder = new Builder();
@@ -348,23 +520,25 @@ public class V2rayVPNService extends VpnService implements V2rayServicesListener
         synchronized (this) {
             if (isStopped(v2rayConfig)) return false;
             try {
-                mInterface.close();
-            } catch (Exception e) {
-                //ignore
-            }
-            try {
-                mInterface = builder.establish();
-                if (mInterface == null) {
+                // IRNet patch 8: the new interface first, then the old one
+                // goes. Upstream closed it before, which left every app
+                // outside the VPN until the new one was there.
+                final ParcelFileDescriptor old = mInterface;
+                final ParcelFileDescriptor established = builder.establish();
+                if (established == null) {
                     Log.e("VPN_SERVICE", "VpnService.Builder.establish returned null");
-                    stopAllProcess();
+                    if (!replacing) stopAllProcess();
                     return false;
                 }
+                mInterface = established;
+                closeQuietly(old);
                 Log.i("VPN_SERVICE", "TUN established, fd=" + mInterface.getFd()
                         + ", socksPort=" + v2rayConfig.LOCAL_SOCKS5_PORT + ", appsExcluded=" + excludeApps);
                 isRunning = true;
                 return true;
             } catch (Exception e) {
-                stopAllProcess();
+                Log.e("VPN_SERVICE", "Establishing the VPN failed", e);
+                if (!replacing) stopAllProcess();
                 return false;
             }
         }
@@ -547,7 +721,8 @@ public class V2rayVPNService extends VpnService implements V2rayServicesListener
 
         if (!executable.isFile() || !executable.canExecute()) {
             Log.e(TAG, "tun2socks binary is not an extracted executable");
-            stopAllProcess();
+            tunProcessStarted = false;
+            if (!replacing) stopAllProcess();
             return;
         }
 
@@ -570,7 +745,10 @@ public class V2rayVPNService extends VpnService implements V2rayServicesListener
             final Process startedProcess;
             final FileDescriptor tunFd;
             synchronized (this) {
-                if (isStopped(v2rayConfig)) return;
+                if (isStopped(v2rayConfig)) {
+                    tunProcessStarted = false;
+                    return;
+                }
                 startedProcess = pb.start();
                 process = startedProcess;
                 tunFd = mInterface.getFileDescriptor();
@@ -605,7 +783,8 @@ public class V2rayVPNService extends VpnService implements V2rayServicesListener
             sendFileDescriptor(startedProcess, tunFd);
         } catch (Exception e) {
             Log.e(TAG, "Failed to launch tun2socks", e);
-            stopAllProcess();
+            tunProcessStarted = false;
+            if (!replacing) stopAllProcess();
         }
     }
 

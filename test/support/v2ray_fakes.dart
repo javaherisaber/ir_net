@@ -18,13 +18,17 @@ class FakeEngine implements VpnEngine {
   int cancels = 0;
   Object? failWith;
 
-  /// Set: the next connect waits for it, as for a hotspot to join.
-  /// [cancelConnect] ends the wait.
+  /// Holds [connect] back until it completes, as a hotspot to join or a
+  /// change to go through would. [cancelConnect] ends the wait of the one
+  /// in progress (it fails), and lets go of the hold.
   Completer<void>? hold;
   Completer<void>? _held;
 
   /// Every [connect] call, failed ones included.
   int attempts = 0;
+
+  /// Where the share entry ends up (EngineSession.sharePort).
+  int? sharePort;
 
   /// What [probe] answers; a function so tests can count calls, or hold an
   /// answer back (a stopped core answers nothing until a timeout).
@@ -58,14 +62,22 @@ class FakeEngine implements VpnEngine {
   @override
   Future<EngineSession> connect(List<V2rayProfile> profiles, ConnectOptions options) async {
     attempts++;
-    if (hold != null) {
-      _held = hold;
-      hold = null;
-      await _held!.future.whenComplete(() => _held = null);
+    final waiting = hold;
+    if (waiting != null) {
+      final held = _held = Completer<void>();
+      unawaited(waiting.future.then((_) {
+        if (!held.isCompleted) held.complete();
+      }));
+      try {
+        await held.future;
+      } finally {
+        if (identical(_held, held)) _held = null;
+      }
     }
     if (failWith != null) throw failWith!;
     connects.add(FakeConnect(profiles, options));
-    return EngineSession(httpProxy: options.mode == VpnMode.tunnel ? null : '127.0.0.1:10809', systemProxy: true);
+    return EngineSession(
+        httpProxy: options.mode == VpnMode.tunnel ? null : '127.0.0.1:10809', sharePort: sharePort, systemProxy: true);
   }
 
   @override
@@ -78,7 +90,10 @@ class FakeEngine implements VpnEngine {
   void cancelConnect() {
     cancels++;
     final waiting = _held;
-    if (waiting != null && !waiting.isCompleted) waiting.completeError(const VpnException('cancelled'));
+    if (waiting != null && !waiting.isCompleted) {
+      hold = null;
+      waiting.completeError(const VpnException('cancelled'));
+    }
   }
 
   @override
@@ -86,8 +101,10 @@ class FakeEngine implements VpnEngine {
 
   @override
   Future<void> recover() async {}
-}
 
+  @override
+  Future<void> lookUpAhead(List<V2rayProfile> profiles) async {}
+}
 
 class FakeConnect {
   FakeConnect(this.profiles, this.options);

@@ -228,6 +228,7 @@ PersistentKeepalive = 25
     late FakeEngine engine;
     late V2rayBloc bloc;
     late List<({String title, String body})> notes;
+    late List<String> shade;
     late http.Client Function() httpClient;
     final baseDelay = V2rayBloc.reconnectBaseDelay;
     final maxDelay = V2rayBloc.reconnectMaxDelay;
@@ -266,6 +267,7 @@ PersistentKeepalive = 25
 
     tearDown(() async {
       AppNotifier.override = null;
+      AppNotifier.cancelOverride = null;
       V2rayBloc.reconnectBaseDelay = baseDelay;
       V2rayBloc.reconnectMaxDelay = maxDelay;
       V2rayBloc.launchConnectDelay = launchDelay;
@@ -277,6 +279,20 @@ PersistentKeepalive = 25
     void fastRetries() {
       V2rayBloc.reconnectBaseDelay = const Duration(milliseconds: 10);
       V2rayBloc.reconnectMaxDelay = const Duration(milliseconds: 40);
+    }
+
+    /// As on Android: [shade] holds the titles of the alerts still showing.
+    void androidShade() {
+      final showing = <String, String>{};
+      shade = [];
+      AppNotifier.override = (title, body, id) async {
+        showing[id ?? title] = title;
+        shade = showing.values.toList();
+      };
+      AppNotifier.cancelOverride = (id) async {
+        showing.remove(id);
+        shade = showing.values.toList();
+      };
     }
 
     Future<String> addSubscription() async {
@@ -394,6 +410,43 @@ PersistentKeepalive = 25
       expect(engine.connects, hasLength(2));
       expect(notes.map((n) => n.title), ['VPN disconnected', 'VPN reconnected']);
       expect(notes.first.body, 'Reconnecting to T…');
+    });
+
+    test('Android: the alert about a drop goes away once the VPN answers again', () async {
+      fastRetries();
+      androidShade();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+
+      engine.probeResult = () => false;
+      engine.events$.add(const EngineStopped('core crashed'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(engine.connects, hasLength(2));
+      expect(bloc.value.connection.reconnecting, isTrue);
+      expect(shade, ['VPN disconnected'], reason: 'it runs again but doesn\'t answer yet');
+
+      engine.probeResult = () => true;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(bloc.value.connection.reconnecting, isFalse);
+      expect(shade, isEmpty);
+    });
+
+    test('Android: connecting again by hand takes the alert away too', () async {
+      androidShade();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+
+      // Turned off by another VPN app: IRNet doesn't reconnect by itself.
+      engine.events$.add(const EngineStopped.revoked());
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(bloc.value.connection.isOn, isFalse);
+      expect(shade, ['VPN disconnected']);
+
+      await bloc.setNotify(false);
+      await bloc.connect();
+      await Future<void>.delayed(Duration.zero);
+      expect(bloc.value.connection.isConnected, isTrue);
+      expect(shade, isEmpty);
     });
 
     test('a core that stops while a reconnect check waits is started again once the check ends', () async {

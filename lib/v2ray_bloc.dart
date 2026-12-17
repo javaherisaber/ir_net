@@ -91,10 +91,11 @@ class V2rayBloc {
       ShareController(
         store: _store,
         vpnConnected: () => value.connection.isConnected,
-        reconnectVpn: _reconnectIfConnected,
+        reconnectVpn: _applySettings,
+        entryPort: () => value.connection.sharePort,
         useDefaultHost: value.unsupportedReason == null,
       );
-  bool _sharedVpnConnected = false;
+  (bool, int?) _sharedVpn = (false, null);
 
   final V2rayStore _store;
   final VpnEngine? _engineOverride;
@@ -212,9 +213,9 @@ class V2rayBloc {
     // The share core follows the VPN: into it while it's up (desktop
     // switches here; Android's share service follows the VPN itself).
     _state.listen((s) {
-      final connected = s.connection.isConnected;
-      if (connected == _sharedVpnConnected) return;
-      _sharedVpnConnected = connected;
+      final vpn = (s.connection.isConnected, s.connection.sharePort);
+      if (vpn == _sharedVpn) return;
+      _sharedVpn = vpn;
       unawaited(share.onVpnChanged());
     });
     try {
@@ -282,7 +283,7 @@ class V2rayBloc {
       case EngineStopped(:final error, :final revoked, :final lasting):
         final c = value.connection;
         if (c.phase == ConnectionPhase.disconnected || c.phase == ConnectionPhase.disconnecting) return;
-        if (c.phase == ConnectionPhase.connecting) {
+        if (c.phase == ConnectionPhase.connecting || c.changing) {
           // The connect in progress fails with it (see [_connect]).
           _stoppedWhileConnecting = error ?? 'The VPN stopped right after starting';
           return;
@@ -340,9 +341,22 @@ class V2rayBloc {
           ),
         ));
         _startWatching();
+        _clearVpnAlert();
         onConnectionChanged?.call();
         unawaited(_serial(_enforceKillSwitch));
+        unawaited(_checkApplied());
     }
+  }
+
+  /// A VPN found running at launch: IRNet may have been closed between saving
+  /// a setting and the VPN taking it on.
+  Future<void> _checkApplied() async {
+    _applied = await _store.loadApplied();
+    if (_applied == null) return;
+    try {
+      await share.load(); // the share entry is part of the settings
+    } catch (_) {}
+    await _applySettings();
   }
 
   // ───────────────────────────── health & reconnect ─────────────────────────────
@@ -376,12 +390,14 @@ class V2rayBloc {
   /// A request through the VPN; two failures in a row start reconnecting.
   Future<void> checkHealth() async {
     final c = value.connection;
-    if (!c.isConnected || c.reconnecting || !value.settings.autoReconnect) return;
+    if (!c.isConnected || c.reconnecting || c.changing || !value.settings.autoReconnect) return;
     if (await engine.probe()) {
       _healthFailures = 0;
       return;
     }
     final now = value.connection;
+    // Changed meanwhile: that was about the connection before.
+    if (now.changing || now.since != c.since) return;
     if (!now.isConnected || now.reconnecting || ++_healthFailures < 2) return;
     _healthFailures = 0;
     _startReconnecting(now, notice: 'VPN not responding', error: 'The VPN isn\'t answering');
@@ -493,8 +509,17 @@ class V2rayBloc {
     _endReconnecting();
     _emit(value.copyWith(connection: c.withReconnecting(false)));
     _startWatching();
-    if (announced) _notify('VPN reconnected', 'Connected to ${c.profileName ?? 'the VPN'}.', id: 'vpn-state');
+    if (AppNotifier.canCancel) {
+      _clearVpnAlert();
+    } else if (announced) {
+      _notify('VPN reconnected', 'Connected to ${c.profileName ?? 'the VPN'}.', id: 'vpn-state');
+    }
   }
+
+  /// The VPN is back: takes the alert about its drop away (Android), however
+  /// it came back. The alert may be from before IRNet was last closed, or
+  /// from before notifications were turned off.
+  void _clearVpnAlert() => unawaited(AppNotifier.cancel('vpn-state'));
 
   /// Forgets the reconnect in progress (it ended, or the user took over).
   void _endReconnecting() {
@@ -890,7 +915,7 @@ class V2rayBloc {
     final c = value.connection;
     _emit(value.copyWith(selectedId: id));
     await _save();
-    if (c.isOn && c.profileId != id) {
+    if (c.isOn && (c.changingTo ?? c.profileId) != id) {
       await connect(id);
     }
   }
@@ -925,111 +950,170 @@ class V2rayBloc {
 
   /// [auto]: a reconnect attempt (see [_retry]), which keeps the connection
   /// marked as reconnecting; a connect by the user ends the reconnect.
-  Future<void> _connect(String? id, {bool auto = false}) => _serial(() async {
-        if (!auto) {
-          _endReconnecting();
-        } else if (!value.connection.reconnecting) {
-          return; // the user disconnected or connected meanwhile
-        }
-        // Still reconnecting (turning auto-reconnect off ends it mid-attempt).
-        bool still() => auto && value.connection.reconnecting;
-        final wanted = id ?? value.selectedId;
-        final String targetId;
-        final String targetName;
-        final List<V2rayProfile> profiles;
-        final group = AutoSelect.groupOf(wanted);
-        if (group != null) {
-          targetId = wanted!;
-          targetName = autoName(group);
-          profiles = autoCandidates(group);
-          if (profiles.isEmpty) {
-            _fail(targetId, targetName, 'No usable configs in this group to choose from', gaveUp: auto);
-            return;
-          }
-        } else {
-          final target = value.profileById(wanted) ?? fastest() ?? value.profiles.where((p) => p.isUsable).firstOrNull;
-          if (target == null) {
-            _fail(null, null, 'Add a config first', gaveUp: auto);
-            return;
-          }
-          if (!target.isUsable) {
-            _fail(target.id, target.name, target.problem!, gaveUp: auto);
-            return;
-          }
-          targetId = target.id;
-          targetName = target.name;
-          profiles = [target];
-        }
-        if (value.unsupportedReason != null) {
-          _fail(targetId, targetName, value.unsupportedReason!, gaveUp: auto);
-          return;
-        }
-        final mode = value.mode;
-        _stopWatching();
-        _emit(value.copyWith(
-          selectedId: targetId,
-          connection: V2rayConnection(
+  Future<void> _connect(String? id, {bool auto = false}) => _serial(() => _connectNow(id, auto: auto));
+
+  /// A VPN that's on stays on while it changes over: it is never reported as
+  /// down, so nothing that follows it (the share core, the kill switch,
+  /// IRNet's own requests) goes around it, and when the change doesn't work
+  /// out it goes on as it was.
+  Future<void> _connectNow(String? id, {bool auto = false}) async {
+    if (!auto) {
+      _endReconnecting();
+    } else if (!value.connection.reconnecting) {
+      return; // the user disconnected or connected meanwhile
+    }
+    final before = value.connection.isConnected ? value.connection : null;
+    // Still reconnecting (turning auto-reconnect off ends it mid-attempt).
+    bool still() => auto && value.connection.reconnecting;
+    final wanted = id ?? value.selectedId;
+    final String targetId;
+    final String targetName;
+    final List<V2rayProfile> profiles;
+    final group = AutoSelect.groupOf(wanted);
+
+    /// Nothing to connect to: a VPN that's on isn't touched.
+    void unusable(String? id, String? name, String error) {
+      if (before != null) {
+        _keep(before, id, name, error);
+      } else {
+        _fail(id, name, error, gaveUp: auto);
+      }
+    }
+
+    if (group != null) {
+      targetId = wanted!;
+      targetName = autoName(group);
+      profiles = autoCandidates(group);
+      if (profiles.isEmpty) {
+        unusable(targetId, targetName, 'No usable configs in this group to choose from');
+        return;
+      }
+    } else {
+      final target = value.profileById(wanted) ?? fastest() ?? value.profiles.where((p) => p.isUsable).firstOrNull;
+      if (target == null) {
+        unusable(null, null, 'Add a config first');
+        return;
+      }
+      if (!target.isUsable) {
+        unusable(target.id, target.name, target.problem!);
+        return;
+      }
+      targetId = target.id;
+      targetName = target.name;
+      profiles = [target];
+    }
+    if (value.unsupportedReason != null) {
+      unusable(targetId, targetName, value.unsupportedReason!);
+      return;
+    }
+    final mode = value.mode;
+    _stopWatching();
+    _emit(value.copyWith(
+      selectedId: targetId,
+      connection: before?.withChange(targetId) ??
+          V2rayConnection(
               phase: ConnectionPhase.connecting,
               profileId: targetId,
               profileName: targetName,
               mode: mode,
               reconnecting: still()),
-        ));
-        unawaited(_save());
-        try {
-          // The kill switch has the network off: bring it back just to connect.
-          if (value.networkCut) {
-            await _restoreNetwork();
-            if (value.networkCut) throw VpnException(value.killSwitchError ?? 'The network is still off');
-            await _waitForNetwork();
-          }
-          final s = value.settings;
-          _stoppedWhileConnecting = null;
-          final apps = s.appLists;
-          // A shared VPN's sharing device may have a new address by now.
-          final targets = [for (final p in profiles) p.share == null ? p : await share.resolve(p)];
-          final session = await engine.connect(
-            targets,
-            ConnectOptions(
-              mode: mode,
-              bypassLan: s.bypassLan,
-              rules: compiledRules,
-              fragment: s.fragment ? s.fragmentOptions : null,
-              bypassApps: apps.skip,
-              onlyApps: apps.only,
-              shareEntry: share.entry,
-            ),
-          );
-          final stopped = _stoppedWhileConnecting;
-          if (stopped != null) throw VpnException(stopped);
-          _autoProfiles = profiles.length > 1 ? profiles : const [];
-          _emit(value.copyWith(
-            connection: V2rayConnection(
-              phase: ConnectionPhase.connected,
-              profileId: targetId,
-              profileName: targetName,
-              since: DateTime.now(),
-              httpProxy: session.httpProxy,
-              socksProxy: session.socksProxy,
-              udpProxy: session.udpProxy,
-              systemProxy: session.systemProxy,
-              note: session.note,
-              mode: mode,
-              reconnecting: still(),
-            ),
-          ));
-          _startWatching();
-          _logConnect(mode, auto: group != null, reconnect: auto, ok: true);
-        } catch (e) {
-          final lasting = e is VpnException && e.lasting;
-          _fail(targetId, targetName, e is VpnException ? e.message : e.toString(),
-              reconnecting: still() && !lasting, gaveUp: auto && lasting, mode: mode);
-          // A reconnect that keeps failing tries every minute: count it once.
-          if (!auto || _restarts <= 1) _logConnect(mode, auto: group != null, reconnect: auto, ok: false);
-        }
-        onConnectionChanged?.call();
-        await _enforceKillSwitch();
-      });
+    ));
+    unawaited(_save());
+    try {
+      // The kill switch has the network off: bring it back just to connect.
+      if (value.networkCut) {
+        await _restoreNetwork();
+        if (value.networkCut) throw VpnException(value.killSwitchError ?? 'The network is still off');
+        await _waitForNetwork();
+      }
+      _stoppedWhileConnecting = null;
+      // A shared VPN's sharing device may have a new address by now.
+      final targets = [for (final p in profiles) p.share == null ? p : await share.resolve(p)];
+      // Read in one go: whatever changes after this is applied once this is
+      // done (see [_applySettings]).
+      final s = value.settings;
+      final applied = _settingsKey();
+      final session = await engine.connect(
+        targets,
+        ConnectOptions(
+          mode: mode,
+          bypassLan: s.bypassLan,
+          rules: compiledRules,
+          fragment: s.fragment ? s.fragmentOptions : null,
+          bypassApps: s.appLists.skip,
+          onlyApps: s.appLists.only,
+          shareEntry: share.entry,
+        ),
+      );
+      final stopped = _stoppedWhileConnecting;
+      if (stopped != null) throw VpnException(stopped);
+      _autoProfiles = profiles.length > 1 ? profiles : const [];
+      _applied = applied;
+      unawaited(_store.saveApplied(applied));
+      _emit(value.copyWith(
+        connection: V2rayConnection(
+          phase: ConnectionPhase.connected,
+          profileId: targetId,
+          profileName: targetName,
+          since: DateTime.now(),
+          httpProxy: session.httpProxy,
+          socksProxy: session.socksProxy,
+          udpProxy: session.udpProxy,
+          sharePort: session.sharePort,
+          systemProxy: session.systemProxy,
+          note: session.note,
+          mode: mode,
+          reconnecting: still(),
+        ),
+      ));
+      _startWatching();
+      // A reconnect isn't over until the VPN answers (see [_reconnected]).
+      if (!still()) _clearVpnAlert();
+      _logConnect(mode, auto: group != null, reconnect: auto, ok: true);
+      unawaited(engine.lookUpAhead(value.profiles).catchError((_) {}));
+    } catch (e) {
+      final error = e is VpnException ? e.message : e.toString();
+      // A reconnect can't fix it (a shared VPN's hotspot can't be joined).
+      final lasting = e is VpnException && e.lasting;
+      if (before != null && e is VpnChangeFailed && _stoppedWhileConnecting == null) {
+        _keep(before, targetId, targetName, error);
+      } else if (before != null && e is! VpnRevoked && !lasting && value.settings.autoReconnect) {
+        // It was on, and the change took it down: bring it back, as after
+        // any other drop, rather than leave everything outside it.
+        _coreStopped(V2rayConnection(
+            phase: ConnectionPhase.failed, profileId: targetId, profileName: targetName, mode: mode), error);
+      } else {
+        _fail(targetId, targetName, error,
+            reconnecting: still() && !lasting, gaveUp: auto && lasting, mode: mode);
+      }
+      // A reconnect that keeps failing tries every minute: count it once.
+      if (!auto || _restarts <= 1) _logConnect(mode, auto: group != null, reconnect: auto, ok: false);
+    }
+    onConnectionChanged?.call();
+    await _enforceKillSwitch();
+  }
+
+  /// [before] goes on as it was: it couldn't change to [name] (another
+  /// server), or to new settings when [id] is its own.
+  void _keep(V2rayConnection before, String? id, String? name, String error) {
+    final own = before.profileName ?? 'the VPN';
+    final text = id == before.profileId
+        ? 'The change isn\'t in use yet, the VPN runs on with the settings from before: $error'
+        : 'Couldn\'t switch${name == null ? '' : ' to $name'}, still connected to $own: $error';
+    // With what it reported since.
+    final now = value.connection.isConnected ? value.connection : before;
+    _emit(value.copyWith(
+      selectedId: before.profileId,
+      connection: now.withChangeFailed(before.reconnecting
+          ? '$text\n$own isn\'t answering. If it doesn\'t come back, disconnect and connect again.'
+          : text),
+    ));
+    if (before.reconnecting) {
+      _startReconnecting(value.connection, error: before.error);
+    } else {
+      _startWatching();
+    }
+  }
 
   /// Analytics (Android only): how and whether it connected, never which
   /// server. [reconnect]: the automatic reconnect after the VPN dropped.
@@ -1093,11 +1177,39 @@ class V2rayBloc {
     await _enforceKillSwitch();
   }
 
-  /// Re-applies settings to a live connection.
-  Future<void> _reconnectIfConnected() async {
-    final c = value.connection;
-    if (c.isConnected && c.profileId != null) await connect(c.profileId);
+  /// What the VPN was last connected with (see [_settingsKey]).
+  String? _applied;
+
+  /// Everything in the settings a connection is made from, as a fingerprint
+  /// (the share entry has a password).
+  String _settingsKey() {
+    final s = value.settings;
+    final entry = share.entry;
+    final parts = [
+      value.mode.name,
+      s.bypassLan,
+      s.rules,
+      s.iranDirect,
+      s.fragment ? s.fragmentOptions.toJson() : null,
+      s.appLists.skip,
+      s.appLists.only,
+      entry == null ? null : [entry.port, entry.user, entry.pass],
+      [for (final a in value.assets) [a.fileName, a.importedAt]],
+    ];
+    return sha256.convert(utf8.encode(jsonEncode(parts))).toString();
   }
+
+  /// Gives the VPN the settings as they are now, when it's on and runs with
+  /// others. In turn after whatever is under way: a change made while the
+  /// VPN connects, or while it takes on another one, isn't lost, and several
+  /// made at once are applied together.
+  Future<void> _applySettings() => _serial(() async {
+        final c = value.connection;
+        if (c.isConnected && _applied == _settingsKey()) return;
+        // The Quick Settings tile would bring back the settings from before.
+        await _store.forgetQuickConnect();
+        if (c.isConnected && c.profileId != null) await _connectNow(c.profileId);
+      });
 
   // ───────────────────────────── mode & kill switch ─────────────────────────────
 
@@ -1105,7 +1217,7 @@ class V2rayBloc {
     if (mode == value.mode && value.settings.mode != null) return;
     _emit(value.copyWith(settings: value.settings.copyWith(mode: mode)));
     await _save();
-    await _reconnectIfConnected();
+    await _applySettings();
   }
 
   /// Tunnel mode's one-time setup is in place on this computer, so it
@@ -1206,7 +1318,7 @@ class V2rayBloc {
   Future<void> setBypassLan(bool bypass) async {
     _emit(value.copyWith(settings: value.settings.copyWith(bypassLan: bypass)));
     await _save();
-    await _reconnectIfConnected();
+    await _applySettings();
   }
 
   /// Saves pass-through rules (one per line) and reconnects to apply them.
@@ -1214,7 +1326,7 @@ class V2rayBloc {
     final lines = PassThroughRules.splitLines(text);
     _emit(value.copyWith(settings: value.settings.copyWith(rules: lines)));
     await _save();
-    await _reconnectIfConnected();
+    await _applySettings();
     return _compiledUserRules;
   }
 
@@ -1225,7 +1337,7 @@ class V2rayBloc {
   Future<void> _updateSettings(V2raySettings settings, {bool reconnect = false}) async {
     _emit(value.copyWith(settings: settings));
     await _save();
-    if (reconnect) await _reconnectIfConnected();
+    if (reconnect) await _applySettings();
   }
 
   Future<void> setFragment(bool on) => _updateSettings(value.settings.copyWith(fragment: on), reconnect: true);
@@ -1344,7 +1456,7 @@ class V2rayBloc {
         await _updateSettings(value.settings.copyWith(iranDirect: false));
       }
     } else {
-      await _reconnectIfConnected();
+      await _applySettings();
     }
   }
 
@@ -1362,7 +1474,7 @@ class V2rayBloc {
       final now = DateTime.now().millisecondsSinceEpoch;
       await _store.saveIranRulesUpdated(now);
       _emit(value.copyWith(iranRules: IranRulesStatus(updatedAt: now)));
-      await _reconnectIfConnected();
+      await _applySettings();
     } catch (e) {
       error = e is FormatException ? e.message : 'Couldn\'t download the Iran rules: $e';
       _emit(value.copyWith(iranRules: IranRulesStatus(updatedAt: value.iranRules.updatedAt, error: error)));
@@ -1410,7 +1522,7 @@ class V2rayBloc {
   /// throws a [FormatException] with a user-facing message.
   Future<GeoAsset> importGeoAsset(String fileName, Uint8List bytes) async {
     final asset = await _storeGeoAsset(fileName, bytes);
-    await _reconnectIfConnected();
+    await _applySettings();
     return asset;
   }
 
@@ -1458,6 +1570,6 @@ class V2rayBloc {
     }
     await _save();
     // Rules that used it now drop out; apply that.
-    await _reconnectIfConnected();
+    await _applySettings();
   }
 }

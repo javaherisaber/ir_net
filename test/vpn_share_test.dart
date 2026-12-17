@@ -705,8 +705,9 @@ void main() {
       const s = V2raySettings(bypassApps: ['a'], onlyApps: ['b']);
       expect(lists(s), [['a'], <String>[]]);
       expect(lists(s.copyWith(appsOnly: true)), [<String>[], ['b']]);
-      // "Only", with none chosen yet: the skip list applies as before.
-      expect(lists(const V2raySettings(appsOnly: true, bypassApps: ['a'])), [['a'], <String>[]]);
+      // "Only", with none chosen yet: every app uses the VPN, as the card
+      // says, the ones that skip it in the other mode too.
+      expect(lists(const V2raySettings(appsOnly: true, bypassApps: ['a'])), [<String>[], <String>[]]);
       final back = V2raySettings.fromJson(jsonDecode(jsonEncode(s.copyWith(appsOnly: true).toJson())));
       expect(back.appsOnly, isTrue);
       expect(back.onlyApps, ['b']);
