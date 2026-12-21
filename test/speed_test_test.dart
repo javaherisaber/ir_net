@@ -579,7 +579,15 @@ void main() {
           if (end < 0) return;
           sub.pause();
           connects.add(text.substring(0, text.indexOf('\r\n')));
-          upstream = await Socket.connect(InternetAddress.loopbackIPv4, https.port);
+          try {
+            upstream = await Socket.connect(InternetAddress.loopbackIPv4, https.port);
+          } on SocketException {
+            // A busy machine (CI) can reset this, mostly for a connection the
+            // engine already gave up on: drop that client, as a proxy would,
+            // instead of failing the whole test with an uncaught error.
+            client.destroy();
+            return;
+          }
           upstream!.done.catchError((_) {});
           upstream!.listen(toClient, onDone: client.destroy, onError: (_) => client.destroy());
           toClient(latin1.encode('HTTP/1.1 200 Connection established\r\n\r\n'));
