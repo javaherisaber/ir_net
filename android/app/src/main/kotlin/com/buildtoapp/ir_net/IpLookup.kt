@@ -42,7 +42,7 @@ data class LookupProxy(val host: String, val port: Int, val user: String?, val p
     }
 }
 
-/** One ip-api.com answer: where IRNet's traffic comes out. */
+/** Where IRNet's traffic comes out, in ip-api.com's terms whichever service answered. */
 data class IpInfo(
     val countryCode: String,
     val country: String,
@@ -80,6 +80,7 @@ data class IpInfo(
         }
 
     companion object {
+        /** An ip-api.com answer. */
         fun parse(body: String?): IpInfo? {
             if (body.isNullOrBlank()) return null
             val o = try {
@@ -102,6 +103,66 @@ data class IpInfo(
                 lon = num("lon"),
             )
         }
+
+        /** A geojs.io answer (https://get.geojs.io/v1/ip/geo/<ip>.json). */
+        fun parseGeoJs(body: String?): IpInfo? {
+            val o = json(body) ?: return null
+            return place(
+                o, ip = text(o, "ip"), countryCode = text(o, "country_code"), country = text(o, "country"),
+                region = text(o, "region"), city = text(o, "city"), isp = text(o, "organization_name"),
+                latKey = "latitude", lonKey = "longitude",
+            )
+        }
+
+        /** An ipwho.is answer (https://ipwho.is/<ip>). */
+        fun parseIpWhoIs(body: String?): IpInfo? {
+            val o = json(body) ?: return null
+            if (o.has("success") && !o.optBoolean("success")) return null
+            val connection = o.optJSONObject("connection")
+            val isp = connection?.let { text(it, "isp") ?: text(it, "org") }
+            return place(
+                o, ip = text(o, "ip"), countryCode = text(o, "country_code"), country = text(o, "country"),
+                region = text(o, "region"), city = text(o, "city"), isp = isp,
+                latKey = "latitude", lonKey = "longitude",
+            )
+        }
+
+        private fun json(body: String?): JSONObject? =
+            if (body.isNullOrBlank()) null else try {
+                JSONObject(body)
+            } catch (e: Exception) {
+                null
+            }
+
+        /** A string value, or null for what the service doesn't know (geojs.io writes "nil" or "Unknown"). */
+        private fun text(o: JSONObject, key: String): String? {
+            if (!o.has(key) || o.isNull(key)) return null
+            val t = o.opt(key)?.toString()?.trim().orEmpty()
+            return t.takeUnless { it.isEmpty() || it == "nil" || it == "Unknown" }
+        }
+
+        /** Needs an address and a two-letter country code, as the Dart side does. */
+        private fun place(
+            o: JSONObject, ip: String?, countryCode: String?, country: String?, region: String?,
+            city: String?, isp: String?, latKey: String, lonKey: String,
+        ): IpInfo? {
+            val cc = countryCode?.uppercase() ?: return null
+            if (!Regex("^[A-Z]{2}$").matches(cc)) return null
+            if (ip == null || !Regex("^[0-9A-Fa-f:.]{3,45}$").matches(ip)) return null
+            fun num(key: String) = text(o, key)?.toDoubleOrNull()
+            val lat = num(latKey)
+            val lon = num(lonKey)
+            return IpInfo(
+                countryCode = cc,
+                country = country ?: cc,
+                regionName = region.orEmpty(),
+                city = city.orEmpty(),
+                isp = isp.orEmpty(),
+                ip = ip,
+                lat = if (lat != null && lon != null) lat else null,
+                lon = if (lat != null && lon != null) lon else null,
+            )
+        }
     }
 }
 
@@ -122,13 +183,23 @@ sealed class LookupOutcome {
 /**
  * The same lookup the Dart side does on desktop: the public IP from
  * ipify (HTTPS), then its location from ip-api.com. If ipify can't be
- * reached, ip-api.com reports the address it sees itself.
+ * reached, ip-api.com reports the address it sees itself. When ip-api.com
+ * is down, rate-limited or blocked, geojs.io and then ipwho.is are asked.
  */
 class IpLookup(
     private val ipifyUrl: String = "https://api.ipify.org",
     private val ipApiBase: String = "http://ip-api.com/json/",
+    private val geoJsBase: String = "https://get.geojs.io/v1/ip/geo",
+    private val ipWhoIsBase: String = "https://ipwho.is/",
     private val timeoutMs: Int = 8_000,
 ) {
+    /** Each service's URL for [ip] (null: the address it sees) and how to read its answer, in the order asked. */
+    private val services: List<Pair<(String?) -> String, (String?) -> IpInfo?>> = listOf(
+        { ip: String? -> "$ipApiBase${ip ?: ""}?fields=$FIELDS" } to IpInfo::parse,
+        { ip: String? -> if (ip == null) "$geoJsBase.json" else "$geoJsBase/$ip.json" } to IpInfo::parseGeoJs,
+        { ip: String? -> "$ipWhoIsBase${ip ?: ""}" } to IpInfo::parseIpWhoIs,
+    )
+
     fun run(proxy: LookupProxy?): LookupOutcome {
         currentProxy = proxy
         val ip = try {
@@ -137,12 +208,18 @@ class IpLookup(
             proxyProblem(e, proxy)?.let { return it }
             null
         }
-        return try {
-            val body = fetch("$ipApiBase${ip ?: ""}?fields=$FIELDS", proxy)
-            IpInfo.parse(body)?.let { LookupOutcome.Found(it) } ?: LookupOutcome.Failed("no location in the answer")
-        } catch (e: Exception) {
-            proxyProblem(e, proxy) ?: LookupOutcome.Failed(e.toString())
+        var failure = "no location in the answer"
+        for ((url, parse) in services) {
+            try {
+                parse(fetch(url(ip), proxy))?.let { return LookupOutcome.Found(it) }
+                failure = "no location in the answer"
+            } catch (e: Exception) {
+                // The proxy's trouble is the same for every service.
+                proxyProblem(e, proxy)?.let { return it }
+                failure = e.toString()
+            }
         }
+        return LookupOutcome.Failed(failure)
     }
 
     /** What [e] says about the proxy, if anything. */

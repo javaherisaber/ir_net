@@ -57,10 +57,17 @@ class IpLookupTest {
     private val answer = """{"country":"Germany","countryCode":"DE","regionName":"Hesse","city":"Frankfurt",""" +
         """"lat":50.1,"lon":8,"isp":"Example GmbH","query":"203.0.113.7"}"""
 
+    private val geoJsAnswer = """{"ip":"203.0.113.7","country":"Germany","country_code":"DE","region":"Hesse",""" +
+        """"city":"nil","latitude":"50.1","longitude":"8.0","organization_name":"Example GmbH"}"""
+    private val ipWhoIsAnswer = """{"ip":"203.0.113.7","success":true,"country":"Germany","country_code":"DE",""" +
+        """"region":"Hesse","city":"Frankfurt","latitude":50.1,"longitude":8,"connection":{"isp":"Example GmbH"}}"""
+
     private lateinit var server: TinyServer
     private val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())
     private val proxyAuth: MutableList<String?> = Collections.synchronizedList(mutableListOf())
     private var ipifyStatus = 200
+    private var ipApiStatus = 200
+    private var geoJsStatus = 200
 
     /** Answer proxied requests with 407, like Xray given an old password. */
     private var rejectProxy = false
@@ -76,7 +83,9 @@ class IpLookupTest {
             when {
                 rejectProxy && target.startsWith("http://") -> 407 to ""
                 path == "/ip" -> ipifyStatus to (if (ipifyStatus == 200) "203.0.113.7\n" else "nope")
-                path.startsWith("/json/") -> 200 to answer
+                path.startsWith("/json/") -> ipApiStatus to (if (ipApiStatus == 200) answer else "")
+                path.startsWith("/geo") -> geoJsStatus to (if (geoJsStatus == 200) geoJsAnswer else "")
+                path.startsWith("/who/") -> 200 to ipWhoIsAnswer
                 else -> 404 to ""
             }
         }
@@ -85,7 +94,13 @@ class IpLookupTest {
     @After
     fun tearDown() = server.close()
 
-    private fun local() = IpLookup(ipifyUrl = "http://127.0.0.1:$port/ip", ipApiBase = "http://127.0.0.1:$port/json/", timeoutMs = 3_000)
+    private fun local() = IpLookup(
+        ipifyUrl = "http://127.0.0.1:$port/ip",
+        ipApiBase = "http://127.0.0.1:$port/json/",
+        geoJsBase = "http://127.0.0.1:$port/geo",
+        ipWhoIsBase = "http://127.0.0.1:$port/who/",
+        timeoutMs = 3_000,
+    )
 
     @Test
     fun `looks up the public IP, then its location`() {
@@ -107,9 +122,39 @@ class IpLookupTest {
     }
 
     @Test
+    fun `asks geojs io when ip-api is rate-limited, then ipwho is`() {
+        ipApiStatus = 429
+        var outcome = local().run(null)
+        assertTrue(outcome.toString(), outcome is LookupOutcome.Found)
+        var info = (outcome as LookupOutcome.Found).info
+        assertEquals("DE", info.countryCode)
+        assertEquals("", info.city) // geojs.io's "nil"
+        assertEquals(50.1, info.lat!!, 0.0)
+        assertEquals("/geo/203.0.113.7.json", URI(requests.last()).path)
+
+        geoJsStatus = 503
+        requests.clear()
+        outcome = local().run(null)
+        assertTrue(outcome.toString(), outcome is LookupOutcome.Found)
+        info = (outcome as LookupOutcome.Found).info
+        assertEquals("Frankfurt", info.city)
+        assertEquals("Example GmbH", info.isp)
+        assertEquals(listOf("/ip", "/json/203.0.113.7?fields=8923", "/geo/203.0.113.7.json", "/who/203.0.113.7"), requests.toList())
+    }
+
+    @Test
+    fun `reads the backup services' answers, and turns down ones without a country`() {
+        assertEquals("DE", IpInfo.parseGeoJs(geoJsAnswer)!!.countryCode)
+        assertNull(IpInfo.parseGeoJs("""{"ip":"203.0.113.7","country_code":"nil"}"""))
+        assertNull(IpInfo.parseIpWhoIs("""{"success":false,"message":"Reserved range"}"""))
+        assertNull(IpInfo.parseIpWhoIs("""{"success":true,"country_code":"DE"}"""))
+        assertEquals("Example GmbH", IpInfo.parseIpWhoIs(ipWhoIsAnswer)!!.isp)
+    }
+
+    @Test
     fun `goes through the VPN's proxy with its password`() {
         val proxy = LookupProxy("127.0.0.1", port, "irnet", "s3cret")
-        val lookup = IpLookup(ipifyUrl = "http://ipify.invalid/ip", ipApiBase = "http://ip-api.invalid/json/", timeoutMs = 3_000)
+        val lookup = IpLookup(ipifyUrl = "http://ipify.invalid/ip", ipApiBase = "http://ip-api.invalid/json/", geoJsBase = "http://geojs.invalid/geo", ipWhoIsBase = "http://ipwho.invalid/", timeoutMs = 3_000)
         val outcome = lookup.run(proxy)
         assertTrue(outcome.toString(), outcome is LookupOutcome.Found)
         assertEquals(listOf("http://ipify.invalid/ip", "http://ip-api.invalid/json/203.0.113.7?fields=8923"), requests.toList())
@@ -120,7 +165,7 @@ class IpLookupTest {
     fun `reports a proxy that turns the password down`() {
         rejectProxy = true
         val proxy = LookupProxy("127.0.0.1", port, "irnet", "old-password")
-        val lookup = IpLookup(ipifyUrl = "http://ipify.invalid/ip", ipApiBase = "http://ip-api.invalid/json/", timeoutMs = 3_000)
+        val lookup = IpLookup(ipifyUrl = "http://ipify.invalid/ip", ipApiBase = "http://ip-api.invalid/json/", geoJsBase = "http://geojs.invalid/geo", ipWhoIsBase = "http://ipwho.invalid/", timeoutMs = 3_000)
         assertEquals(LookupOutcome.ProxyRejected, lookup.run(proxy))
     }
 
@@ -134,7 +179,13 @@ class IpLookupTest {
     @Test
     fun `fails without a proxy when nothing answers`() {
         val closed = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
-        val lookup = IpLookup(ipifyUrl = "http://127.0.0.1:$closed/ip", ipApiBase = "http://127.0.0.1:$closed/json/", timeoutMs = 2_000)
+        val lookup = IpLookup(
+            ipifyUrl = "http://127.0.0.1:$closed/ip",
+            ipApiBase = "http://127.0.0.1:$closed/json/",
+            geoJsBase = "http://127.0.0.1:$closed/geo",
+            ipWhoIsBase = "http://127.0.0.1:$closed/who/",
+            timeoutMs = 2_000,
+        )
         assertTrue(lookup.run(null) is LookupOutcome.Failed)
     }
 
