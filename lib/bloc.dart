@@ -132,7 +132,7 @@ class AppBloc with AppSystemTray {
   /// 1–10. Not on the web, where none of its checks can run.
   AssessmentBloc get assessment => _assessment ??= AssessmentBloc(
         sites: () => [for (final item in _leakChecklist.valueOrNull ?? const <LeakItem>[]) item.url],
-        checkSite: (url) async => (await _leakChecker.check(url, proxy: _effectiveProxy)).ok,
+        checkSite: (url) async => (await leakChecker.check(url, proxy: _effectiveProxy)).ok,
         prober: () => HttpsProber(proxy: () => _effectiveProxy),
         throughput: SpeedTestThroughput(speed),
       );
