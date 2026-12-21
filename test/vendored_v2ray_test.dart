@@ -150,7 +150,9 @@ void main() {
 
   test('a stop right after a start finds the VPN it has to take down', () {
     const dir = 'third_party/flutter_v2ray/android/src/main/java/com/github/blueboytm/flutter_v2ray/v2ray';
-    final service = File('$dir/services/V2rayVPNService.java').readAsStringSync();
+    // As checked out: Windows has CRLF line ends, which the search for a
+    // call at the end of a line below must not depend on.
+    final service = File('$dir/services/V2rayVPNService.java').readAsStringSync().replaceAll('\r\n', '\n');
     // What a stop closes is made under the lock the stop takes, after
     // asking whether it has come already. Made outside it, the VPN stayed
     // up with nothing behind it, and no later stop took it down.
