@@ -364,14 +364,31 @@ class AppBloc with AppSystemTray {
   void _verifyLeakedSites() async {
     if (kIsWeb) return; // The monitored-site checker needs native sockets.
     _checkServices();
+    final round = ++_leakRound;
     _foundALeakedSite = false;
     _updateCountryTrayIcon();
     final checklist = _leakChecklist.valueOrNull;
     if (checklist != null) {
       for (var item in checklist) {
-        _checkLeakedSite(item);
+        _checkLeakedSite(item, round);
       }
     }
+  }
+
+  /// Numbers the rounds of site checks, so a slow check from an older round
+  /// can't flag a leak after a newer round has started over.
+  int _leakRound = 0;
+
+  /// When the network, the VPN or the proxy last changed.
+  DateTime? _routeChangedAt;
+
+  /// How long after a switch a failed site is checked once more before it
+  /// counts: connections that were open across the switch fail for a moment.
+  static const leakRetryWindow = Duration(seconds: 30);
+
+  bool get _justSwitched {
+    final at = _routeChangedAt;
+    return at != null && DateTime.now().difference(at) < leakRetryWindow;
   }
 
   http.Client get _client {
@@ -390,10 +407,14 @@ class AppBloc with AppSystemTray {
 
   final _leakChecker = LeakChecker();
 
-  Future<void> _checkLeakedSite(LeakItem item) async {
+  Future<void> _checkLeakedSite(LeakItem item, int round) async {
     item.status = LeakStatus.loading;
     _replaceLeakItemInChecklist(item);
-    final result = await _leakChecker.check(item.url, proxy: _effectiveProxy);
+    // Right after a switch, a failure gets one more try (with the proxy as
+    // it is by then) before the site shows as unreachable.
+    final result = await _leakChecker.check(item.url,
+        proxy: _effectiveProxy, retry: _justSwitched, retryProxy: () => _effectiveProxy);
+    if (round != _leakRound) return; // a newer round checks it again
     item.status = result.ok ? LeakStatus.passed : LeakStatus.failed;
     item.ms = result.ms;
     item.failure = result.failure;
@@ -575,6 +596,7 @@ class AppBloc with AppSystemTray {
   /// The network, the VPN or the proxy changed: the address and location on
   /// screen are the old route's, and so are the answers still on their way.
   void _onRouteChanged() {
+    _routeChangedAt = DateTime.now();
     _ipLookupSettled = _ipLookupsStarted;
     _ipLookupFailures = 0;
     _forgetIpLookup();

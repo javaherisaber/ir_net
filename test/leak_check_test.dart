@@ -145,5 +145,58 @@ void main() {
       final result = await LeakChecker(timeout: const Duration(milliseconds: 300)).check(url('/hang'));
       expect(result.failure!.kind, LeakFailureKind.timeout);
     });
+
+    test('a connection that breaks is tried once more when asked, and only once', () async {
+      var calls = 0;
+      handlers['/flaky'] = (r) async {
+        calls++;
+        if (calls == 1) {
+          // Cut the connection without an answer, as a switch does.
+          final socket = await r.response.detachSocket(writeHeaders: false);
+          socket.destroy();
+          return;
+        }
+        await r.response.close();
+      };
+      final checker = LeakChecker(retryDelay: Duration.zero);
+      final result = await checker.check(url('/flaky'), retry: true);
+      expect(result.ok, isTrue);
+      expect(calls, 2);
+
+      calls = 0;
+      handlers['/down'] = (r) async {
+        calls++;
+        final socket = await r.response.detachSocket(writeHeaders: false);
+        socket.destroy();
+      };
+      expect((await checker.check(url('/down'), retry: true)).ok, isFalse);
+      expect(calls, 2, reason: 'one retry, no more');
+
+      calls = 0;
+      expect((await checker.check(url('/down'))).ok, isFalse);
+      expect(calls, 1, reason: 'no retry unless asked');
+    });
+
+    test('a real answer (403, the filtering page) is not retried', () async {
+      handlers['/sanctioned'] = (r) async {
+        r.response.statusCode = 403;
+        await r.response.close();
+      };
+      final result = await LeakChecker(retryDelay: Duration.zero).check(url('/sanctioned'), retry: true);
+      expect(result.failure!.kind, LeakFailureKind.blocked);
+      expect(seen, ['HEAD /sanctioned']);
+    });
+
+    test('the retry goes through the proxy as it is by then', () async {
+      final closed = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final deadProxy = '127.0.0.1:${closed.port}';
+      await closed.close();
+      handlers['/ok'] = (r) async => r.response.close();
+      // The old proxy is gone after the switch; the site is reached directly.
+      final result = await LeakChecker(retryDelay: Duration.zero)
+          .check(url('/ok'), proxy: deadProxy, retry: true, retryProxy: () => null);
+      expect(result.ok, isTrue);
+      expect(seen, ['HEAD /ok']);
+    });
   });
 }

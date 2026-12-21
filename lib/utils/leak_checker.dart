@@ -17,13 +17,36 @@ class LeakCheckResult {
 /// Redirects are followed by hand so a jump to Iran's filtering page is
 /// caught without loading it; servers that refuse HEAD get a one-byte GET.
 class LeakChecker {
-  LeakChecker({this.timeout = const Duration(seconds: 10), this.maxRedirects = 5});
+  LeakChecker({
+    this.timeout = const Duration(seconds: 10),
+    this.maxRedirects = 5,
+    this.retryDelay = const Duration(seconds: 1),
+  });
 
   final Duration timeout;
   final int maxRedirects;
 
+  /// The wait before the one retry [check] makes when asked to.
+  final Duration retryDelay;
+
+  /// Failures that are the site's real answer, not a connection that broke.
+  static const _answers = {LeakFailureKind.http, LeakFailureKind.filtered, LeakFailureKind.blocked};
+
   /// [proxy] is "host:port" (or "user:pass@host:port") or null for direct.
-  Future<LeakCheckResult> check(String url, {String? proxy}) async {
+  ///
+  /// With [retry], a failure other than an HTTP answer or the filtering page
+  /// is checked once more after [retryDelay], through [retryProxy]'s proxy
+  /// when given (it may have changed meanwhile), else through [proxy].
+  Future<LeakCheckResult> check(String url,
+      {String? proxy, bool retry = false, String? Function()? retryProxy}) async {
+    final result = await _checkOnce(url, proxy);
+    final failure = result.failure;
+    if (!retry || failure == null || _answers.contains(failure.kind)) return result;
+    await Future<void>.delayed(retryDelay);
+    return _checkOnce(url, retryProxy != null ? retryProxy() : proxy);
+  }
+
+  Future<LeakCheckResult> _checkOnce(String url, String? proxy) async {
     final client = HttpClient()
       ..connectionTimeout = timeout
       ..userAgent = 'IRNet';
