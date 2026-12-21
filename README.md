@@ -13,7 +13,7 @@ Utility for power users that want to see VPN connection details
 - Start by startup
 - Ability to minimize and hide from taskbar
 - Show details of your ISP; click any connection stat (IP, DNS, country, region, city, ISP) to copy it, or copy them all at once as text
-- Backup location services (geojs.io, then ipwho.is) when ip-api.com is down, rate-limited or blocked (not yet on Android, whose lookup runs natively)
+- Backup location services (geojs.io, then ipwho.is) when ip-api.com is down, rate-limited or blocked
 - Update status when there is a network change
 - Connect through proxy vpn types (eg. ShadowSocks, VMess, ...)
 - Auto Connect to Kerio Network
