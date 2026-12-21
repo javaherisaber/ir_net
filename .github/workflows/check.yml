@@ -1,0 +1,71 @@
+# Analyze and test every push to master and every pull request into it.
+# See README.md in this folder.
+name: Check
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in step with the SDK the app is built with locally (`flutter --version`).
+  # pubspec.yaml's `flutter:` constraint is only a minimum.
+  FLUTTER_VERSION: 3.38.10
+
+jobs:
+  analyze:
+    name: Analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - run: flutter pub get
+
+      - run: flutter analyze
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux runs the shared tests; Windows and macOS also run the tests
+        # that only run there (Windows tunnel task, macOS tunnel helper and
+        # data usage, see the `skip:` in test/).
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      # The database tests load the system SQLite over FFI (sqfliteFfiInit).
+      # sqlite3 2.x opens `libsqlite3.so`, a name only the -dev package
+      # installs (libsqlite3-0 has just libsqlite3.so.0).
+      - name: Install SQLite
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - run: flutter pub get
+
+      - run: flutter test

@@ -1,0 +1,421 @@
+# Build the Windows installer, Linux .deb, Android APK and macOS .dmg, and
+# attach them to a DRAFT GitHub release for the tag. The owner reviews the
+# draft and publishes it by hand (the app's update check ignores drafts).
+#
+# Starts on:
+#   - pushing a tag: `2.5.0` (the repo's style) or `v2.5.0`. It must match
+#     the version in pubspec.yaml.
+#   - "Run workflow" in the Actions tab. Leave "tag" empty to only build (the
+#     files are on the run's page); give a tag to also make the draft release.
+#
+# Secrets (all optional) are listed in README.md in this folder.
+name: Release
+
+on:
+  push:
+    tags: ['v*', '[0-9]*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag for the draft release (e.g. 2.5.0). Empty = build only, no release.
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Keep in step with check.yml and the SDK the app is built with locally.
+  FLUTTER_VERSION: 3.38.10
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: read
+        name: Read the version from pubspec.yaml
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          version=$(sed -nE 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/p' pubspec.yaml | head -1)
+          if [ -z "$version" ]; then
+            echo "::error::No version in pubspec.yaml"
+            exit 1
+          fi
+          # A pushed tag names the release. A hand run uses only its "tag" input,
+          # even when started from a tag ref, so an empty input always means
+          # build only.
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="$INPUT_TAG"
+          fi
+          # A tag naming another version than pubspec.yaml would publish files
+          # whose names and About screen disagree with the release.
+          if [ -n "$tag" ] && [ "${tag#v}" != "$version" ]; then
+            echo "::error::Tag $tag doesn't match pubspec.yaml's version $version. Bump the version or fix the tag."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Version $version, tag '${tag:-none (build only)}'" >> "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    name: Windows installer
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      # build_windows.ps1 finds ISCC.exe on PATH or under "Inno Setup 6", so
+      # put whichever version the runner has (or choco installs) on PATH.
+      - name: Install Inno Setup when the runner doesn't have it
+        shell: pwsh
+        run: |
+          function Find-Iscc {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            foreach ($root in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, "$env:LOCALAPPDATA\Programs")) {
+              if (-not $root) { continue }
+              $found = Get-ChildItem -Path $root -Directory -Filter 'Inno Setup*' -ErrorAction SilentlyContinue |
+                ForEach-Object { Join-Path $_.FullName 'ISCC.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+              if ($found) { return $found }
+            }
+            return $null
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            Write-Error "ISCC.exe not found after installing Inno Setup"
+            exit 1
+          }
+          Write-Host "Using $iscc"
+          Split-Path $iscc -Parent | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - run: flutter pub get
+
+      # Sets the version in the .iss (only in this runner's checkout), fetches
+      # the Xray core, builds the app and compiles the installer into inno/Output.
+      - name: Build the installer
+        shell: pwsh
+        run: ./build_windows.ps1
+
+      # sentry_dart_plugin reads org/project from pubspec.yaml and the token
+      # from SENTRY_AUTH_TOKEN. A failed upload doesn't stop the release.
+      - name: Upload debug symbols to Sentry
+        if: env.SENTRY_AUTH_TOKEN != ''
+        continue-on-error: true
+        run: dart run sentry_dart_plugin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: inno/Output/IRNet_windows_setup_${{ needs.version.outputs.version }}.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux .deb
+    needs: version
+    # The oldest Ubuntu the .deb supports: dpkg-shlibdeps in build_linux.sh
+    # takes the minimum glibc and library versions from the build machine.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Flutter's Linux toolchain, plus dpkg-dev (dpkg-shlibdeps in
+      # build_linux.sh), ayatana-appindicator (system_tray's tray icon) and
+      # libcurl (Sentry's crashpad backend). jni's libdartjni needs a JDK,
+      # which the runner has (JAVA_HOME).
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            dpkg-dev libayatana-appindicator3-dev libcurl4-openssl-dev
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - run: flutter pub get
+
+      # Fetches the Xray core, builds the app and packages
+      # outputs/IRNet_linux_setup_<version>.deb.
+      - name: Build the .deb
+        run: ./build_linux.sh
+
+      - name: Upload debug symbols to Sentry
+        if: env.SENTRY_AUTH_TOKEN != ''
+        continue-on-error: true
+        run: dart run sentry_dart_plugin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: outputs/IRNet_linux_setup_${{ needs.version.outputs.version }}.deb
+          if-no-files-found: error
+
+  android:
+    name: Android APK
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      # android/app/build.gradle.kts pins this NDK (native/kerio is built with
+      # it). Gradle would fetch it too; installing it first fails clearer.
+      - name: Install the NDK
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null'
+
+      # build.gradle.kts signs release builds with android/key.properties when
+      # it exists (storeFile is relative to android/app), else with the debug
+      # key. A debug-signed APK can't update an installed IRNet.
+      - id: signing
+        name: Restore the release keystore
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] \
+             && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode --ignore-garbage > android/app/release.jks
+            if [ ! -s android/app/release.jks ]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 doesn't decode to a keystore"
+              exit 1
+            fi
+            # key.properties is a Java .properties file: a backslash starts an
+            # escape there, so double it to keep the value as typed.
+            esc() { printf '%s' "$1" | sed 's/\\/\\\\/g'; }
+            {
+              echo "storeFile=release.jks"
+              echo "storePassword=$(esc "$ANDROID_KEYSTORE_PASSWORD")"
+              echo "keyAlias=$(esc "$ANDROID_KEY_ALIAS")"
+              echo "keyPassword=$(esc "$ANDROID_KEY_PASSWORD")"
+            } > android/key.properties
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No Android keystore secrets: the APK is debug-signed and is not attached to the release."
+          fi
+
+      # Firebase (Analytics + Crashlytics) is on only when this file exists;
+      # without it the app builds with Firebase off.
+      - name: Restore google-services.json
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          else
+            echo "::notice::No GOOGLE_SERVICES_JSON secret: Firebase is off in this APK."
+          fi
+
+      - run: flutter pub get
+
+      - name: Build the APK
+        run: flutter build apk --release
+
+      - name: Upload debug symbols to Sentry
+        if: env.SENTRY_AUTH_TOKEN != ''
+        continue-on-error: true
+        run: dart run sentry_dart_plugin
+
+      - name: Name the APK
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          mkdir -p dist
+          if [ "$SIGNED" = "true" ]; then
+            cp build/app/outputs/flutter-apk/app-release.apk "dist/IRNet_android_${VERSION}.apk"
+            echo "Android: release-signed APK built." >> "$GITHUB_STEP_SUMMARY"
+          else
+            cp build/app/outputs/flutter-apk/app-release.apk "dist/IRNet_android_${VERSION}_debug-signed.apk"
+            {
+              echo "**Android: the APK is debug-signed** because the keystore secrets"
+              echo "(ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,"
+              echo "ANDROID_KEY_PASSWORD) aren't set. It can't update an installed IRNet, so it"
+              echo "is only on this run's page and is not attached to the release."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Remove the keystore and Firebase config
+        if: always()
+        run: rm -f android/app/release.jks android/key.properties android/app/google-services.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/*.apk
+          if-no-files-found: error
+
+  macos:
+    name: macOS .dmg
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - run: flutter pub get
+
+      # One universal (arm64 + x86_64) binary, which the Xcode build phase
+      # copies into the app and signs.
+      - name: Fetch the Xray core
+        run: dart run tool/fetch_xray.dart macos
+
+      # Ad-hoc signed, as the local builds are (no Developer ID, not notarized).
+      - name: Build the app
+        run: flutter build macos --release
+
+      - name: Upload debug symbols to Sentry
+        if: env.SENTRY_AUTH_TOKEN != ''
+        continue-on-error: true
+        run: dart run sentry_dart_plugin
+
+      # The same layout as the hand-made image: IRNet.app next to a link to
+      # Applications, so users drag it across.
+      - name: Make the .dmg
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          app=build/macos/Build/Products/Release/IRNet.app
+          if [ ! -d "$app" ]; then
+            echo "::error::$app not found"
+            exit 1
+          fi
+          mkdir -p dmg/IRNet dist
+          ditto "$app" dmg/IRNet/IRNet.app
+          ln -s /Applications dmg/IRNet/Applications
+          # hdiutil sometimes fails with "Resource busy" on hosted runners.
+          for attempt in 1 2 3; do
+            if hdiutil create -volname IRNet -srcfolder dmg/IRNet -ov -format UDZO "dist/IRNet_macos_${VERSION}.dmg"; then
+              exit 0
+            fi
+            echo "hdiutil failed (attempt $attempt), trying again"
+            sleep 10
+          done
+          exit 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/IRNet_macos_${{ needs.version.outputs.version }}.dmg
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: [version, windows, linux, android, macos]
+    # Runs only when every build passed (the implicit success()) and there is a tag.
+    if: needs.version.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Take the notes from CHANGELOG.md
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          # The lines under "# <version>" up to the next "# " heading.
+          awk -v heading="# $VERSION" '
+            { sub(/\r$/, "") }
+            $0 == heading { found = 1; next }
+            found && /^# / { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::warning::CHANGELOG.md has no '# $VERSION' section; fill in the draft's notes by hand."
+            echo "TODO: CHANGELOG.md had no \"# $VERSION\" section." > notes.md
+          fi
+          cat notes.md
+
+      # Debug-signed APKs (no keystore secrets) stay off the release.
+      - name: Pick the files
+        run: |
+          find dist -name '*_debug-signed.apk' -delete
+          ls -l dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.version.outputs.version }}
+          body_path: notes.md
+          draft: true
+          fail_on_unmatched_files: true
+          files: dist/*
+
+      - name: Summary
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          SIGNED: ${{ needs.android.outputs.signed }}
+        run: |
+          {
+            echo "Draft release **$TAG** is ready with:"
+            for f in dist/*; do echo "- $(basename "$f")"; done
+            if [ "$SIGNED" != "true" ]; then
+              echo ""
+              echo "No APK attached: the Android keystore secrets aren't set (see .github/workflows/README.md)."
+            fi
+            echo ""
+            echo "Check it on the Releases page and publish it."
+          } >> "$GITHUB_STEP_SUMMARY"
