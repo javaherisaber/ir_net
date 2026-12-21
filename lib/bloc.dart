@@ -175,6 +175,31 @@ class AppBloc with AppSystemTray {
   set usage(UsageBloc value) => _usage = value;
 
   bool _isPingingGoogle = false;
+
+  /// Reachability checks (IP lookups, the Google ping) that failed in a row.
+  /// One is a slow moment on a busy line; the tray waits for a second.
+  int _netFailures = 0;
+
+  /// Bumped when the route changes, so a ping's late answer is dropped.
+  int _routes = 0;
+
+  /// Rechecks the line after a failed check, less often while it keeps
+  /// failing, until a check gets through.
+  Timer? _recheck;
+
+  /// Waits before each recheck, by failures in a row so far (the last one
+  /// repeats), never longer than the leak check interval.
+  @visibleForTesting
+  List<Duration> recheckDelays = const [
+    Duration(seconds: 5),
+    Duration(seconds: 5),
+    Duration(seconds: 10),
+    Duration(seconds: 20),
+  ];
+
+  /// The tray shows "Network error" or "OFFLINE" rather than the country.
+  bool _trayShowsTrouble = false;
+
   bool _foundALeakedSite = false;
   String? _proxyServer;
   String? _leakInput;
@@ -194,6 +219,10 @@ class AppBloc with AppSystemTray {
   @visibleForTesting
   late http.Client Function() ipLookupClient = () => _client;
 
+  /// Creates the client for the Google ping; tests swap in a fake.
+  @visibleForTesting
+  late http.Client Function() pingClient = () => _client;
+
   /// Lookups are numbered as they start, and can finish out of order or after
   /// the route has changed (one asked for before the VPN connected, say). An
   /// answer to lookup [_ipLookupSettled] or an earlier one is out of date.
@@ -212,7 +241,6 @@ class AppBloc with AppSystemTray {
 
   void initialize() {
     initSystemTray();
-    _pingGoogle();
     _runIpCheckInfinitely();
     _runKerioCheckInfinitely();
     _subscribeConnectivityChange();
@@ -272,9 +300,11 @@ class AppBloc with AppSystemTray {
           final token = data.remove('shieldToken') as String?;
           _applyIpLookup(data, shieldToken: token);
         } else {
-          // Offline, or it gave up after a few tries.
+          // Offline, or it gave up after a few tries (its own retries are
+          // the second failure here).
           _forgetIpLookup();
-          _checkNetworkConnectivity();
+          _netFailures = 2;
+          _reportNetworkTrouble();
         }
       } else if (call.method == 'onExitRequested') {
         // "Exit IRNet" in the Android notification.
@@ -294,6 +324,7 @@ class AppBloc with AppSystemTray {
 
   Future<void> _onSleep() async {
     shield.setSleeping(true);
+    _recheck?.cancel();
     await quality.onSleep();
     if (!await AppSharedPreferences.stopOnSleep) return;
     _asleep = true;
@@ -446,7 +477,7 @@ class AppBloc with AppSystemTray {
     v2ray.onNetworkChanged();
     if (result.contains(ConnectivityResult.none)) {
       unawaited(_refreshLocalNetwork());
-      setSystemTrayStatusToOffline();
+      _setTrayOffline();
     } else {
       await _checkProxySettings();
       _checkIpLocation();
@@ -511,24 +542,74 @@ class AppBloc with AppSystemTray {
 
   void _pingGoogle() async {
     if (kIsWeb) return; // A browser cannot send this cross-origin native reachability probe.
+    if (_isPingingGoogle) return;
+    _isPingingGoogle = true;
+    final route = _routes;
+    bool reached;
+    final client = pingClient();
     try {
-      _isPingingGoogle = true;
       final url = Uri.parse('https://google.com');
-      await _client.head(url).timeout(const Duration(seconds: 5));
+      await client.head(url).timeout(const Duration(seconds: 5));
+      reached = true;
     } on TimeoutException {
-      _isPingingGoogle = false;
-      _checkNetworkConnectivity();
-      return;
-    } on Exception catch (ex) {
-      // Any failure is an answer here, and none is a bug to report: refused
-      // or reset sockets, a connection dropped mid-answer (package:http's
-      // plain ClientException), and TLS failures package:http passes on
-      // as they are (a handshake a VPN change or a filter cut off, a
-      // filter's or captive portal's certificate).
+      reached = false;
+    } on SocketException catch (ex) {
+      // No name lookup, no route, or the proxy IRNet followed is gone.
       _checkNetworkRefuseException(ex);
+      reached = false;
+    } on Exception {
+      // Any other failure is an answer, and none is a bug to report: a
+      // connection dropped mid-answer (package:http's plain
+      // ClientException), and TLS failures package:http passes on as they
+      // are (a handshake a VPN change or a filter cut off, a filter's or
+      // captive portal's certificate).
+      reached = true;
     } finally {
       _isPingingGoogle = false;
+      client.close();
     }
+    // The route changed meanwhile: this answer is the old route's.
+    if (route != _routes) return;
+    if (reached) {
+      _onNetworkReached();
+    } else {
+      _onNetworkCheckFailed();
+    }
+  }
+
+  /// A lookup or the ping failed. A first failure only rechecks soon; from
+  /// the second in a row on, the tray says what's wrong.
+  void _onNetworkCheckFailed() {
+    if (++_netFailures >= 2) {
+      _reportNetworkTrouble();
+    } else {
+      _scheduleRecheck();
+    }
+  }
+
+  /// A lookup or the ping got through: the line works, if slowly.
+  void _onNetworkReached() {
+    _netFailures = 0;
+    _recheck?.cancel();
+    if (!_trayShowsTrouble) return;
+    if (_ipLookupResult.valueOrNull != null) {
+      _updateCountryTrayIcon();
+    } else {
+      // Where it comes out isn't known: the plain globe until a lookup says.
+      _showTrayCountry(null);
+      _checkIpLocation();
+    }
+  }
+
+  void _scheduleRecheck() {
+    if (kIsWeb || _asleep || (_recheck?.isActive ?? false)) return;
+    final index = (_netFailures - 1).clamp(0, recheckDelays.length - 1);
+    var wait = recheckDelays[index];
+    final cap = Duration(seconds: _leakCheckInterval.value);
+    if (wait > cap) wait = cap;
+    _recheck = Timer(wait, () {
+      if (!_asleep) _pingGoogle();
+    });
   }
 
   void _checkNetworkRefuseException(Exception ex) {
@@ -557,7 +638,7 @@ class AppBloc with AppSystemTray {
       _checkNetworkRefuseException(ex);
       // One miss is a hiccup; after a second, nobody knows where this comes out.
       if (++_ipLookupFailures >= 2) _forgetIpLookup();
-      _checkNetworkConnectivity();
+      _onNetworkCheckFailed();
       return;
     }
     if (lookup <= _ipLookupSettled) return;
@@ -571,6 +652,9 @@ class AppBloc with AppSystemTray {
   void _onRouteChanged() {
     _ipLookupSettled = _ipLookupsStarted;
     _ipLookupFailures = 0;
+    _routes++;
+    _netFailures = 0;
+    _recheck?.cancel();
     _forgetIpLookup();
   }
 
@@ -591,6 +675,9 @@ class AppBloc with AppSystemTray {
     }
     _ipLookupResult.value = json;
     quality.onIpLookup(json);
+    // A lookup got through.
+    _netFailures = 0;
+    _recheck?.cancel();
     _updateCountryTrayIcon();
     // Another exit (an Auto group switched servers, say) may be one a service
     // refuses. A VPN change has just checked them already.
@@ -757,20 +844,34 @@ class AppBloc with AppSystemTray {
     return done.future.timeout(const Duration(seconds: 5), onTimeout: () => null);
   }
 
-  void _checkNetworkConnectivity() async {
+  /// Checks failed twice or more in a row. The tray says OFFLINE without a
+  /// network, and "Network error" when the quality monitor also sees
+  /// nothing get through (or can't tell). While the monitor still gets
+  /// through, the line is only slow: the tray keeps the country. Either
+  /// way the line is rechecked until a check gets through.
+  void _reportNetworkTrouble() async {
     // Unknown counts as not offline.
     final result = await _connectivityNow() ?? const [ConnectivityResult.other];
+    if (_netFailures == 0) return; // a check got through meanwhile
     if (result.contains(ConnectivityResult.none)) {
-      setSystemTrayStatusToOffline();
-    } else {
+      _setTrayOffline();
+    } else if (quality.linkDown != false) {
+      _trayShowsTrouble = true;
       setSystemTrayStatusToNetworkError();
-      if (!_isPingingGoogle) {
-        _pingGoogle();
-      }
+    } else if (_trayShowsTrouble) {
+      // Slow, not down: back to the country (or the globe while unknown).
+      _showTrayCountry(_ipLookupResult.valueOrNull);
     }
+    _scheduleRecheck();
+  }
+
+  void _setTrayOffline() {
+    _trayShowsTrouble = true;
+    setSystemTrayStatusToOffline();
   }
 
   void onExitClick() async {
+    _recheck?.cancel();
     destroySystemTray();
     _cancelAndroidNotification();
     _stopAndroidService();
@@ -820,7 +921,8 @@ class AppBloc with AppSystemTray {
     _loginKerio(false);
     // The Home tile's ping, on its own (no speed test).
     unawaited(speed.checkPing());
-    _pingGoogle();
+    // The lookup checks the line too; Google is pinged only to recheck after
+    // a failed check, so one slow moment isn't counted twice.
     _checkIpLocation();
     _checkKerioBalance();
     _verifyLeakedSites();
@@ -828,21 +930,24 @@ class AppBloc with AppSystemTray {
 
   void _updateCountryTrayIcon() async {
     final json = _ipLookupResult.valueOrNull;
-    if (json == null) {
+    // Network trouble stays shown until a check gets through.
+    if (json == null || (_trayShowsTrouble && _netFailures >= 2)) {
       return;
     }
-    final country = json['country'];
-    final countryCode = json['countryCode'];
+    _showTrayCountry(json);
+    debugPrint('Country => ${json['country']}');
+  }
+
+  /// Shows the country of [json] in the tray, or the globe when it is null.
+  void _showTrayCountry(dynamic json) {
+    final country = json?['country'];
+    final countryCode = json?['countryCode'];
     bool isIran = country == 'Iran';
     final leaked = _foundALeakedSite || (!kIsWeb && services.leaking);
-    var tooltip = '';
-    if (leaked) {
-      tooltip = 'IRNet: $country (Leaked!)';
-    } else {
-      tooltip = 'IRNet: $country';
-    }
+    var tooltip = country == null ? 'IRNet' : 'IRNet: $country';
+    if (leaked) tooltip = '$tooltip (Leaked!)';
+    _trayShowsTrouble = false;
     updateIconWhenCountryLoaded(leaked, isIran, countryCode, tooltip);
-    debugPrint('Country => $country');
   }
 
   void _cancelAndroidNotification() {

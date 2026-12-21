@@ -285,6 +285,10 @@ class QualityBloc {
 
   static bool get isSupported => AppDatabase.isSupported;
 
+  /// The monitor's verdict on the line (see [QualityMonitor.linkDown]);
+  /// null while monitoring is off, unsupported, asleep or settling.
+  bool? get linkDown => monitor.linkDown;
+
 
   Future<void> initialize() async {
     if (_initialized) return;

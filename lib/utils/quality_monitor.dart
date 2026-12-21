@@ -103,6 +103,16 @@ class QualityMonitor {
 
   /// Just woke from sleep: results are held until the connection is back.
   bool get settling => _settleUntil != null;
+
+  /// Whether nothing has got through for the last two ticks or more (UDP
+  /// lost and HTTPS failing). Null while it can't tell: stopped, asleep,
+  /// just woken, or its last tick is old.
+  bool? get linkDown {
+    final last = _lastTickAt;
+    if (!isRunning || _sleptAt != null || settling || last == null) return null;
+    if (_clock().difference(last) > interval * 3 + _suspendGap) return null;
+    return _consecutiveDown >= 2;
+  }
   List<ProbeSample> get samples => List.unmodifiable(_samples);
 
   void start() {
