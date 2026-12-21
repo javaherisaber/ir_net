@@ -309,7 +309,8 @@ class ServerInfo {
   final DateTime? firstSeen;
   final DateTime? lastSeen;
 
-  /// From the ip-api.com lookup the app already runs (fields=8923).
+  /// From the location lookup the app already runs (ip-api.com's shape,
+  /// see utils/ip_lookup.dart).
   static ServerInfo? fromLookup(dynamic json) {
     if (json is! Map) return null;
     final ip = _s(json['query']);
@@ -355,7 +356,7 @@ class ServerInfo {
         lastSeen: lastSeen,
       );
 
-  bool get isIran => country == 'Iran';
+  bool get isIran => countryCode == null ? country == 'Iran' : countryCode!.toUpperCase() == 'IR';
 
   static String? _s(dynamic v) => (v == null || '$v'.isEmpty) ? null : '$v';
   static DateTime? _date(Object? v) =>

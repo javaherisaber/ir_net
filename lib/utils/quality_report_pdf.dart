@@ -846,7 +846,7 @@ class _ReportPdf {
           '400 voice-sized UDP packets every 20 ms, like a real call, then a 2.5 MB download and 1.5 MB upload. '
               'Video needs ~0.6 Mbps (SD), 1.2 (HD) or 3 (Full HD) each way.'),
       ('Servers',
-          'Measurements are grouped by public exit IP (the VPN server or ISP), located with ip-api.com. '
+          'Measurements are grouped by public exit IP (the VPN server or ISP), located with ip-api.com, or geojs.io and ipwho.is when it fails. '
               'Exit IPs of one /24 subnet (/64 for IPv6) count as one server, since VPNs often rotate between them.'),
       ('Where it broke',
           'While the "Where it breaks" card is open, plus a minute, IRNet pings the router and checks the line '
