@@ -11,7 +11,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 /**
- * Hands a downloaded IRNet update (cache/updates/*.apk) to the system's
+ * Hands a downloaded IRNet update (an .apk in cache/updates) to the system's
  * package installer (`ir_net/update`). The APK comes from the GitHub
  * release, so Android asks the user to allow IRNet to install apps the
  * first time; this opens that screen and answers "permission".
