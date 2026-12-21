@@ -15,6 +15,7 @@ import 'package:ir_net/utils/cmd.dart';
 import 'package:ir_net/utils/leak_checker.dart';
 import 'package:ir_net/utils/local_network.dart';
 import 'package:ir_net/utils/path_monitor.dart';
+import 'package:ir_net/utils/quality_probes.dart';
 import 'package:ir_net/utils/physical_link.dart';
 import 'package:ir_net/utils/service_checker.dart';
 import 'package:ir_net/utils/update_checker.dart';
@@ -27,6 +28,7 @@ import 'package:rxdart/rxdart.dart';
 import 'shield/shield_monitor.dart';
 import 'shield/shield_report.dart';
 import 'v2ray/vpn_engine.dart';
+import 'assessment_bloc.dart';
 import 'call_devices_bloc.dart';
 import 'quality_bloc.dart';
 import 'speed_bloc.dart';
@@ -120,6 +122,20 @@ class AppBloc with AppSystemTray {
 
   @visibleForTesting
   set speed(SpeedTestBloc value) => _speed = value;
+
+  AssessmentBloc? _assessment;
+
+  /// "Assess connection": the monitored sites, ping and a speed test, rated
+  /// 1–10. Not on the web, where none of its checks can run.
+  AssessmentBloc get assessment => _assessment ??= AssessmentBloc(
+        sites: () => [for (final item in _leakChecklist.valueOrNull ?? const <LeakItem>[]) item.url],
+        checkSite: (url) async => (await _leakChecker.check(url, proxy: _effectiveProxy)).ok,
+        prober: () => HttpsProber(proxy: () => _effectiveProxy),
+        throughput: SpeedTestThroughput(speed),
+      );
+
+  @visibleForTesting
+  set assessment(AssessmentBloc value) => _assessment = value;
 
   /// The connection a speed test measures, for its history.
   String? _speedTestVia() {
@@ -778,6 +794,7 @@ class AppBloc with AppSystemTray {
     // system proxy back (desktop) before the VPN core goes away with us.
     _shieldLifecycle?.dispose();
     shield.dispose();
+    _assessment?.cancel();
     _speed?.cancel();
     await Future.wait([
       Future.wait([quality.dispose(), usage.dispose(), if (_devices != null) _devices!.dispose()])
