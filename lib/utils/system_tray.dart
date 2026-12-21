@@ -42,6 +42,11 @@ mixin AppSystemTray {
   bool _trayMenuSet = false;
   bool _trayFirstInit = true;
   bool _trayDestroyed = false;
+
+  /// Whether the icon was ever added. A refused update makes the tray not
+  /// ready, but Explorer may have put the icon back by itself, so exit
+  /// still takes it away.
+  bool _trayAdded = false;
   int _trayAttempts = 0;
   Timer? _trayRetry;
   String _trayTooltip = 'IRNet: NOT READY';
@@ -54,18 +59,32 @@ mixin AppSystemTray {
   void updateSysTrayIcon(String tooltip, String iconPath) => _setTray(tooltip: tooltip, image: iconPath);
 
   /// Shows [tooltip] and [image] in the tray now, or once its icon is in.
-  Future<void> _setTray({String? tooltip, String? image}) async {
+  /// False when the tray refused them.
+  Future<bool> _setTray({String? tooltip, String? image}) async {
     final systemTray = _systemTray;
-    if (systemTray == null) return;
+    if (systemTray == null) return true;
     if (tooltip != null) _trayTooltip = tooltip;
     if (image != null) _trayImage = image;
-    if (!_trayReady) return;
+    if (!_trayReady) return true;
     try {
       if (tooltip != null) await systemTray.setToolTip(tooltip);
       if (image != null) await systemTray.setImage(image);
+      return true;
     } on PlatformException catch (ex) {
+      // On Windows the icon is gone: Explorer restarted and adding it back
+      // failed. Add it again the way it was added at start.
       debugPrint('Could not update the tray icon => $ex');
+      _retryTray();
+      return false;
     }
+  }
+
+  /// Adds the icon again later, less often the more tries it has taken.
+  void _retryTray() {
+    if (_trayDestroyed || (_trayRetry?.isActive ?? false)) return;
+    _trayReady = false;
+    final wait = trayRetryDelay * (++_trayAttempts).clamp(1, 12);
+    _trayRetry = Timer(wait, initSystemTray);
   }
 
   /// macOS: shows [png] in the menu bar. `system_tray`'s setImage only loads
@@ -130,8 +149,8 @@ mixin AppSystemTray {
     // the icon away again rather than leave it behind after exit.
     _trayDestroyed = true;
     _trayRetry?.cancel();
-    if (!_trayReady) return;
     _trayReady = false;
+    if (!_trayAdded) return;
     await _removeTrayIcon();
   }
 
@@ -174,6 +193,7 @@ mixin AppSystemTray {
         title: null,
         iconPath: _trayImage ?? _getIcon('assets/loading'),
       );
+      _trayAdded = true;
       if (!_trayMenuSet) {
         final Menu menu = Menu();
         await menu.buildFrom([
@@ -207,9 +227,7 @@ mixin AppSystemTray {
       // less often the longer it takes. The window stays open meanwhile, as
       // there is no tray icon to bring it back from.
       debugPrint('Could not add the tray icon => $ex');
-      if (_trayDestroyed) return;
-      final wait = trayRetryDelay * (++_trayAttempts).clamp(1, 12);
-      _trayRetry = Timer(wait, initSystemTray);
+      _retryTray();
       return;
     }
     if (_trayDestroyed) {
@@ -217,10 +235,10 @@ mixin AppSystemTray {
       return;
     }
     _trayReady = true;
-    _trayAttempts = 0;
     // Only a tray that came up at start hides the window: one that came up
     // later would hide it from under someone using it.
     if (first) appWindow.hide();
-    await _setTray(tooltip: _trayTooltip, image: _trayImage);
+    // The tries only count as done once the icon takes the status too.
+    if (await _setTray(tooltip: _trayTooltip, image: _trayImage)) _trayAttempts = 0;
   }
 }

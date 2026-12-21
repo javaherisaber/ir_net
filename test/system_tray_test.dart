@@ -17,12 +17,14 @@ void main() {
   late List<MethodCall> tray;
   late List<String> window;
   late int refusals;
+  late int droppedUpdates;
   Completer<void>? holdInit;
 
   setUp(() {
     tray = [];
     window = [];
     refusals = 0;
+    droppedUpdates = 0;
     holdInit = null;
     messenger.setMockMethodCallHandler(const MethodChannel('flutter/system_tray/app_window'), (call) async {
       window.add(call.method);
@@ -35,6 +37,11 @@ void main() {
       // every change to it as well.
       if (refusals > 0 && (call.method == 'InitSystemTray' || call.method == 'SetSystemTrayInfo')) {
         if (call.method == 'InitSystemTray') refusals--;
+        throw PlatformException(code: 'Bad Arguments');
+      }
+      // An icon Explorer dropped: changes are refused until it's added again.
+      if (call.method == 'SetSystemTrayInfo' && droppedUpdates > 0) {
+        droppedUpdates--;
         throw PlatformException(code: 'Bad Arguments');
       }
       tray.add(call);
@@ -113,5 +120,41 @@ void main() {
     final before = tray.length;
     await Future<void>.delayed(const Duration(milliseconds: 40));
     expect(tray.length, before, reason: 'no retry after exit');
+  });
+
+  test('an icon that drops after it was up is added again, with the latest status', () async {
+    final t = _Tray()..trayRetryDelay = const Duration(milliseconds: 10);
+    await t.initSystemTray();
+    expect(tray.where((c) => c.method == 'InitSystemTray'), hasLength(1));
+
+    droppedUpdates = 1; // Explorer restarted, and adding the icon back failed
+    t.updateSysTrayIcon('IRNet: Germany', 'assets/globe.ico');
+    await Future<void>.delayed(Duration.zero);
+    t.setSystemTrayStatusToOffline(); // waits for the icon
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    expect(tray.where((c) => c.method == 'InitSystemTray'), hasLength(2), reason: 'added again');
+    expect(shownTooltip(), 'IRNet: OFFLINE', reason: 'the latest status, not the refused one');
+    expect(tray.where((c) => c.method == 'SetContextMenu'), hasLength(1), reason: 'the menu is kept');
+    expect(window.where((m) => m == 'HideAppWindow'), hasLength(1), reason: 'the window isn\'t hidden again');
+    await t.destroySystemTray();
+  });
+
+  test('exit while the icon is being added back still takes it away', () async {
+    final t = _Tray()..trayRetryDelay = const Duration(seconds: 5);
+    await t.initSystemTray();
+    droppedUpdates = 1; // refused, though Explorer may put the icon back by itself
+    t.setSystemTrayStatusToNetworkError();
+    await Future<void>.delayed(Duration.zero);
+    await t.destroySystemTray();
+    expect(tray.last.method, 'DestroySystemTray');
+  });
+
+  test('exit before any icon was added asks nothing of the tray', () async {
+    refusals = 1;
+    final t = _Tray()..trayRetryDelay = const Duration(seconds: 5);
+    await t.initSystemTray();
+    await t.destroySystemTray();
+    expect(tray.where((c) => c.method == 'DestroySystemTray'), isEmpty);
   });
 }

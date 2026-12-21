@@ -7,6 +7,7 @@ import 'package:ir_net/main.dart';
 import 'package:ir_net/utils/cmd.dart';
 
 import 'components.dart';
+import 'frame_safe.dart';
 import 'shield_widgets.dart';
 import 'theme.dart';
 
@@ -450,7 +451,7 @@ class _DetailRow extends StatefulWidget {
   State<_DetailRow> createState() => _DetailRowState();
 }
 
-class _DetailRowState extends State<_DetailRow> {
+class _DetailRowState extends State<_DetailRow> with FrameSafeState {
   bool _hover = false;
 
   @override
@@ -503,7 +504,7 @@ class _DetailRowState extends State<_DetailRow> {
       waitDuration: const Duration(milliseconds: 600),
       child: InkWell(
         onTap: () => copyToClipboard(context, w.copy!),
-        onHover: (h) => setState(() => _hover = h),
+        onHover: (h) => setStateSoon(() => _hover = h),
         hoverColor: AppColors.card2,
         child: row,
       ),
@@ -592,7 +593,7 @@ class _PublicIp extends StatefulWidget {
   State<_PublicIp> createState() => _PublicIpState();
 }
 
-class _PublicIpState extends State<_PublicIp> {
+class _PublicIpState extends State<_PublicIp> with FrameSafeState {
   bool _hover = false;
 
   @override
@@ -616,7 +617,7 @@ class _PublicIpState extends State<_PublicIp> {
             child: InkWell(
               borderRadius: BorderRadius.circular(8),
               onTap: () => copyToClipboard(context, ip),
-              onHover: (h) => setState(() => _hover = h),
+              onHover: (h) => setStateSoon(() => _hover = h),
               hoverColor: AppColors.card2,
               child: Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3), child: value),
             ),
