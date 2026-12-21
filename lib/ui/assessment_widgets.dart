@@ -98,7 +98,7 @@ class AssessmentCard extends StatelessWidget {
         ),
         _PartRow(
           label: 'Ping',
-          value: _pingText(s.ping),
+          value: _pingText(s),
           score: s.rating?.ping,
         ),
         _PartRow(
@@ -143,8 +143,9 @@ class AssessmentCard extends StatelessWidget {
         '${leaks.rounds < bloc.assessment.rounds ? ' · ${leaks.rounds} of ${bloc.assessment.rounds} rounds' : ''}';
   }
 
-  static String _pingText(PingPart? ping) {
-    if (ping == null) return 'Waiting';
+  static String _pingText(AssessmentState s) {
+    final ping = s.ping;
+    if (ping == null) return s.pingNote ?? 'Waiting';
     if (ping.received == 0) return 'No answer · ${ping.sent} lost';
     return '${formatMs(ping.ping)} · jitter ${formatMs(ping.jitter)} · loss ${formatPercent(ping.lossPercent, digits: 0)}';
   }
@@ -165,8 +166,10 @@ class _Rating extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = gradeColor(rating.grade);
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
+    // The grade as a caption under the number: beside it, "10/10" and
+    // "Excellent" don't fit the desktop layout's narrow column.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text.rich(
           TextSpan(children: [
@@ -174,8 +177,9 @@ class _Rating extends StatelessWidget {
             TextSpan(text: '/10', style: AppText.ui(16, FontWeight.w600, AppColors.text3)),
           ]),
         ),
-        const SizedBox(width: 12),
-        Flexible(
+        const SizedBox(height: 6),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
           child: Pill(
             label: rating.grade.label,
             dotColor: color,

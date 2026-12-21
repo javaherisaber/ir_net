@@ -5,15 +5,48 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ir_net/assessment_bloc.dart';
 import 'package:ir_net/data/assessment.dart';
 import 'package:ir_net/data/quality.dart';
+import 'package:ir_net/data/shared_preferences.dart';
 import 'package:ir_net/main.dart';
+import 'package:ir_net/speed_bloc.dart';
+import 'package:ir_net/speedtest/speed_engine.dart';
+import 'package:ir_net/speedtest/speed_server.dart';
 import 'package:ir_net/ui/assessment_widgets.dart';
 import 'package:ir_net/ui/theme.dart';
 import 'package:ir_net/utils/quality_probes.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// A speed test that stays on "finding a server" until it is cancelled.
+class _StuckEngine extends SpeedTestEngine {
+  @override
+  Future<List<SpeedServer>> fetchServers({String? search, int limit = 10, SpeedCancelToken? cancel}) {
+    final done = Completer<List<SpeedServer>>();
+    cancel?.onCancel(() => done.completeError(const SpeedTestCancelled()));
+    return done.future;
+  }
+}
+
+/// Can't send a probe at all.
+class _UnavailableProber implements RttProber {
+  var probes = 0;
+
+  @override
+  Future<double?> probe() async {
+    probes++;
+    throw const ProbeUnavailable('no socket');
+  }
+
+  @override
+  void reset() {}
+
+  @override
+  void close() {}
+}
 
 /// Answers with [samples] in turn; null is a lost probe.
 class _FakeProber implements RttProber {
@@ -61,20 +94,23 @@ class _FakeThroughput implements AssessmentThroughput {
 AssessmentBloc _bloc({
   List<String> sites = const ['https://a.test', 'https://b.test'],
   Set<String> failing = const {},
-  _FakeProber? prober,
+  RttProber? prober,
   AssessmentThroughput? throughput,
   int rounds = 3,
+  int pings = 4,
+  Future<void>? gate,
 }) =>
     AssessmentBloc(
       sites: () => sites,
       checkSite: (url) async {
+        if (gate != null) await gate;
         if (url == 'https://boom.test') throw StateError('socket');
         return !failing.contains(url);
       },
       prober: () => prober ?? _FakeProber([20, 30]),
       throughput: throughput,
       rounds: rounds,
-      pings: 4,
+      pings: pings,
       roundGap: Duration.zero,
       pingGap: Duration.zero,
     );
@@ -244,6 +280,52 @@ void main() {
       expect(prober.closed, isTrue);
     });
 
+    test('cancel before the speed test leaves the Speed test screen\'s own test alone', () async {
+      final speed = _FakeThroughput(hang: true);
+      final gate = Completer<void>();
+      final bloc = _bloc(throughput: speed, gate: gate.future);
+      final run = bloc.start();
+      await bloc.state.firstWhere((s) => s.phase == AssessmentPhase.leaks);
+      bloc.cancel();
+      await run;
+      gate.complete();
+      expect(bloc.value.phase, AssessmentPhase.cancelled);
+      expect(speed.cancelled, isFalse);
+    });
+
+    test('lost probes give up early: the loss is 100% either way', () async {
+      final bloc = _bloc(sites: const [], prober: _FakeProber(const [null]), pings: 20);
+      await bloc.start();
+      expect(bloc.value.phase, AssessmentPhase.done);
+      expect(bloc.value.ping!.sent, AssessmentBloc.giveUpAfter);
+      expect(bloc.value.ping!.lossPercent, 100);
+      expect(bloc.value.rating!.ping, 0);
+    });
+
+    test('a probe that can\'t be sent is not loss: ping is left out with a note', () async {
+      final prober = _UnavailableProber();
+      final bloc = _bloc(sites: const ['https://a.test'], prober: prober, pings: 20);
+      await bloc.start();
+      expect(prober.probes, 1);
+      expect(bloc.value.phase, AssessmentPhase.done);
+      expect(bloc.value.ping, isNull);
+      expect(bloc.value.pingNote, 'Not available: no socket');
+      expect(bloc.value.rating!.ping, isNull);
+      expect(bloc.value.rating!.value, 10);
+    });
+
+    test('an unexpected error doesn\'t leave it running', () async {
+      final bloc = AssessmentBloc(
+        sites: () => const [],
+        checkSite: (_) async => true,
+        prober: () => throw StateError('boom'),
+        pingGap: Duration.zero,
+      );
+      await expectLater(bloc.start(), throwsStateError);
+      expect(bloc.value.running, isFalse);
+      expect(bloc.value.phase, AssessmentPhase.cancelled);
+    });
+
     test('a second start while running does nothing', () async {
       var checks = 0;
       final gate = Completer<void>();
@@ -266,6 +348,49 @@ void main() {
       await run;
       expect(checks, 1);
       expect(bloc.value.phase, AssessmentPhase.done);
+    });
+  });
+
+  group('SpeedTestThroughput', () {
+    setUp(() {
+      AppSharedPreferences.resetCache();
+      SharedPreferences.setMockInitialValues({});
+    });
+
+    test('cancel stops a test it started', () async {
+      final speed = SpeedTestBloc(proxy: () => null, engine: (_) => _StuckEngine());
+      addTearDown(speed.dispose);
+      final throughput = SpeedTestThroughput(speed);
+      final run = throughput.run((_, __) {});
+      await speed.state.firstWhere((s) => s.running);
+      throughput.cancel();
+      expect(await run, isNull);
+      expect(speed.value.phase, SpeedPhase.cancelled);
+    });
+
+    test('cancel leaves alone a test started on the Speed test screen', () async {
+      final speed = SpeedTestBloc(proxy: () => null, engine: (_) => _StuckEngine());
+      addTearDown(speed.dispose);
+      final own = speed.start();
+      await speed.state.firstWhere((s) => s.running);
+      final throughput = SpeedTestThroughput(speed);
+      final progress = <double>[];
+      final run = throughput.run((p, _) => progress.add(p));
+      throughput.cancel();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(speed.value.running, isTrue);
+      expect(progress, isNotEmpty, reason: 'it follows the running test');
+      speed.cancel();
+      await own;
+      expect(await run, isNull);
+    });
+
+    test('progress: finding and ping take a little, download and upload the rest', () {
+      expect(SpeedTestThroughput.fractionOf(const SpeedTestState(phase: SpeedPhase.finding)), 0);
+      expect(SpeedTestThroughput.fractionOf(const SpeedTestState(phase: SpeedPhase.download, progress: 1)),
+          closeTo(0.575, 1e-9));
+      expect(SpeedTestThroughput.fractionOf(const SpeedTestState(phase: SpeedPhase.upload, progress: 1)), 1);
+      expect(SpeedTestThroughput.fractionOf(const SpeedTestState(phase: SpeedPhase.failed)), 1);
     });
   });
 
@@ -321,6 +446,8 @@ void main() {
         final rating = bloc.assessment.value.rating!;
         expect(find.text('${rating.value}/10', findRichText: true), findsOneWidget);
         expect(find.text(rating.grade.label), findsOneWidget);
+        final label = tester.renderObject<RenderParagraph>(find.text(rating.grade.label));
+        expect(label.didExceedMaxLines, isFalse, reason: 'the grade fits, not cut with "…"');
         expect(find.text('Site leaks'), findsOneWidget);
         expect(find.text('0 of 6 checks failed'), findsOneWidget);
         expect(find.text('Ping'), findsOneWidget);

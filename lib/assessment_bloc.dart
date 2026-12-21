@@ -18,6 +18,7 @@ class AssessmentState {
     this.ping,
     this.speed,
     this.leakNote,
+    this.pingNote,
     this.speedNote,
     this.rating,
     this.at,
@@ -36,6 +37,7 @@ class AssessmentState {
 
   /// Why a part wasn't measured.
   final String? leakNote;
+  final String? pingNote;
   final String? speedNote;
 
   /// Set when done.
@@ -55,6 +57,7 @@ class AssessmentState {
     PingPart? ping,
     SpeedPart? speed,
     String? leakNote,
+    String? pingNote,
     String? speedNote,
     AssessmentRating? rating,
     DateTime? at,
@@ -67,6 +70,7 @@ class AssessmentState {
         ping: ping ?? this.ping,
         speed: speed ?? this.speed,
         leakNote: leakNote ?? this.leakNote,
+        pingNote: pingNote ?? this.pingNote,
         speedNote: speedNote ?? this.speedNote,
         rating: rating ?? this.rating,
         at: at ?? this.at,
@@ -88,6 +92,10 @@ class SpeedTestThroughput implements AssessmentThroughput {
 
   final SpeedTestBloc speed;
 
+  /// True while a test this started runs; one started on the Speed test
+  /// screen is left alone on [cancel].
+  bool _ours = false;
+
   @override
   Future<SpeedPart?> run(void Function(double progress, String? status) onProgress) async {
     final sub = speed.state.listen((s) => onProgress(fractionOf(s), s.status));
@@ -96,9 +104,11 @@ class SpeedTestThroughput implements AssessmentThroughput {
       if (speed.value.running) {
         await speed.state.firstWhere((s) => !s.running);
       } else {
+        _ours = true;
         await speed.start();
       }
     } finally {
+      _ours = false;
       await sub.cancel();
     }
     final s = speed.value;
@@ -125,7 +135,9 @@ class SpeedTestThroughput implements AssessmentThroughput {
   }
 
   @override
-  void cancel() => speed.cancel();
+  void cancel() {
+    if (_ours) speed.cancel();
+  }
 }
 
 class _Cancelled implements Exception {
@@ -182,6 +194,11 @@ class AssessmentBloc {
   static const defaultRounds = 10;
   static const defaultPings = 20;
 
+  /// Ping gives up after this many probes in a row without an answer, when
+  /// none has answered yet: the loss is 100% either way, and each one waits
+  /// for its timeout.
+  static const giveUpAfter = 5;
+
   // Shares of the progress bar.
   static const _leakShare = 35.0;
   static const _pingShare = 15.0;
@@ -194,6 +211,7 @@ class AssessmentBloc {
 
   _Run? _run;
   RttProber? _probing;
+  bool _measuringSpeed = false;
 
   void _emit(AssessmentState s) {
     if (!_state.isClosed) _state.value = s;
@@ -205,7 +223,9 @@ class AssessmentBloc {
     if (run == null) return;
     run.cancel();
     _probing?.close();
-    throughput?.cancel();
+    // Only once it got there: earlier, a test running on the Speed test
+    // screen is someone else's.
+    if (_measuringSpeed) throughput?.cancel();
   }
 
   Future<void> start() async {
@@ -260,8 +280,10 @@ class AssessmentBloc {
         double? ms;
         try {
           ms = await run.guard(p.probe());
-        } on ProbeUnavailable {
-          ms = null;
+        } on ProbeUnavailable catch (e) {
+          // Couldn't be sent at all: that's not loss, so ping stops here.
+          if (samples.isEmpty && lost == 0) _emit(s = s.copyWith(pingNote: 'Not available: $e'));
+          break;
         }
         if (ms == null) {
           lost++;
@@ -269,6 +291,7 @@ class AssessmentBloc {
           samples.add(ms);
         }
         _emit(s = s.copyWith(ping: PingPart.of(samples, lost: lost), progress: at(_pingShare, (i + 1) / pings)));
+        if (samples.isEmpty && lost >= giveUpAfter) break;
       }
       done += _pingShare;
 
@@ -276,6 +299,7 @@ class AssessmentBloc {
       final speed = throughput;
       if (speed != null) {
         _emit(s = s.copyWith(phase: AssessmentPhase.speed, status: () => 'Starting the speed test'));
+        _measuringSpeed = true;
         final result = await run.guard(speed.run((fraction, status) {
           if (run.cancelled) return;
           _emit(s = s.copyWith(progress: at(_speedShare, fraction), status: () => status ?? s.status));
@@ -293,11 +317,16 @@ class AssessmentBloc {
       ));
     } on _Cancelled {
       _emit(s.copyWith(phase: AssessmentPhase.cancelled, status: () => null));
+    } catch (_) {
+      // Never left "running", which would keep the button on Cancel.
+      _emit(s.copyWith(phase: AssessmentPhase.cancelled, status: () => null));
+      rethrow;
     } finally {
       prober?.close();
       if (identical(_run, run)) {
         _run = null;
         _probing = null;
+        _measuringSpeed = false;
       }
     }
   }
