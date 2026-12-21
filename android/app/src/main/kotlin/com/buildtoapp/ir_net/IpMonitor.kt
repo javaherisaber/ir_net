@@ -83,6 +83,10 @@ object IpMonitor {
     private var networkChangedAt = 0L
     private var vpnConnected = false
 
+    /** The VPN runs, but is still joining the hotspot a shared VPN comes over: nothing gets through yet. */
+    var isVpnJoining = false
+        private set
+
     /** The connected config's name, as the app last said. */
     private var vpnName: String? = null
 
@@ -239,7 +243,7 @@ object IpMonitor {
             stopVpn(context)
             return
         }
-        main.postDelayed({ if (vpnConnected) stopVpn(context) }, 4_000L)
+        main.postDelayed({ if (vpnConnected || isVpnJoining) stopVpn(context) }, 4_000L)
     }
 
     private fun stopVpn(context: Context) {
@@ -465,6 +469,12 @@ object IpMonitor {
             "V2RAY_DISCONNECTED" -> false
             else -> return
         }
+        val joining = connected && intent.getBooleanExtra("JOINING", false)
+        if (joining != isVpnJoining) {
+            isVpnJoining = joining
+            app?.let { VpnTileService.refresh(it) }
+        }
+        if (joining) return // not connected yet
         vpnReported = true
         if (connected == vpnConnected) {
             // The VPN service shares this notification's id and shows its own

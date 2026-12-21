@@ -38,11 +38,14 @@ public class V2rayController {
                     if (intent == null) return;
                     Object state = intent.getSerializableExtra("STATE");
                     if (state instanceof AppConfigs.V2RAY_STATES) {
-                        String serviceMode = intent.getStringExtra("SERVICE_MODE");
-                        if (!V2rayConnectionCoordinator.acceptsStatusFrom(serviceMode)) return;
+                        if (!V2rayConnectionCoordinator.acceptsStatus(intent)) {
+                            V2rayConnectionCoordinator.onOldStatus(receiverContext,
+                                    (AppConfigs.V2RAY_STATES) state, intent);
+                            return;
+                        }
                         AppConfigs.V2RAY_STATE = (AppConfigs.V2RAY_STATES) state;
-                        V2rayConnectionCoordinator.onConnectionState(
-                                (AppConfigs.V2RAY_STATES) state, serviceMode);
+                        V2rayConnectionCoordinator.onStatus(
+                                (AppConfigs.V2RAY_STATES) state, intent);
                     }
                 }
             };
@@ -86,8 +89,9 @@ public class V2rayController {
     }
 
     /**
-     * IRNet patch: [session] names this start in the status broadcasts, and
-     * [replace] hands it to the running VPN instead of stopping that one first.
+     * IRNet patch 8: [session] names this start in the status broadcasts (as
+     * "REQUEST"), and [replace] hands it to the running VPN instead of
+     * stopping that one first.
      */
     public static void StartV2ray(final Context context, final String remark, final String config,
                                   final ArrayList<String> blocked_apps,
@@ -102,7 +106,7 @@ public class V2rayController {
             return;
         }
         parsed.ALLOWED_APPS = allowed_apps;
-        if (session != null) parsed.SESSION = session;
+        if (session != null) parsed.REQUEST = session;
         String signature = mode + ":" + remark + ":" + parsed.V2RAY_FULL_JSON_CONFIG
                 + ":" + blocked_apps + ":" + allowed_apps + ":" + bypass_subnets;
         if (replace && mode == AppConfigs.V2RAY_CONNECTION_MODES.VPN_TUN) {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -132,6 +133,90 @@ class _PickyClient extends PairingClient {
 }
 
 const _wifi = ShareAddress(address: '127.0.0.1', interface: 'en0', label: 'Wi-Fi', hotspot: false);
+
+/// The hotspot IRNet turned on on a sharing phone (Android picks its name
+/// and password).
+const _hotspotWifi = ShareWifi(ssid: 'AndroidShare_5521', pass: 'q7w8e9r0t1');
+
+/// Android's host as far as IRNet's own hotspot goes: it turns one on while
+/// sharing ([hotspotOnRun]), and joins another phone's to pair.
+class _AndroidHost extends _FakeHost {
+  final _changes = StreamController<ShareHostStatus>.broadcast(sync: true);
+
+  /// What IRNet's hotspot does whenever sharing runs.
+  ShareHotspotStatus hotspotOnRun = const ShareHotspotStatus(state: 'on', wifi: _hotspotWifi);
+
+  /// The permission, and what it becomes once asked for ([onRequest]).
+  HotspotAccess access = const HotspotAccess(permission: 'granted');
+  HotspotAccess? onRequest;
+
+  /// Each check, and whether it asked.
+  final requests = <bool>[];
+  int appSettingsOpened = 0;
+
+  WifiJoin joinAnswer = const WifiJoin(joined: true, addresses: ['192.168.43.20/24'], gateway: '192.168.43.1');
+  final joins = <({ShareWifi wifi, List<String> targets})>[];
+  int handovers = 0;
+  void Function()? onHandOver;
+
+  /// Each release, and whether it forgot the network.
+  final releases = <bool>[];
+
+  @override
+  bool get ownHotspot => true;
+
+  @override
+  bool get canJoinWifi => true;
+
+  @override
+  Future<void> run(ShareRunSpec spec) async {
+    await super.run(spec);
+    report(spec.hotspot ? hotspotOnRun : const ShareHotspotStatus());
+  }
+
+  @override
+  Future<void> stop() async {
+    await super.stop();
+    _changes.add(current);
+  }
+
+  /// The share service tells what the hotspot does now.
+  void report(ShareHotspotStatus hotspot) {
+    current = ShareHostStatus(running: current.running, vpnOn: current.vpnOn, hotspot: hotspot);
+    _changes.add(current);
+  }
+
+  @override
+  Stream<ShareHostStatus> get statusChanges => _changes.stream;
+
+  @override
+  Future<HotspotAccess?> hotspotAccess({bool request = false}) async {
+    requests.add(request);
+    if (request && onRequest != null) access = onRequest!;
+    return access;
+  }
+
+  @override
+  Future<bool> openAppSettings() async {
+    appSettingsOpened++;
+    return true;
+  }
+
+  @override
+  Future<WifiJoin> joinWifi(ShareWifi wifi, {List<String> targets = const []}) async {
+    joins.add((wifi: wifi, targets: targets));
+    return joinAnswer;
+  }
+
+  @override
+  Future<void> handOverWifi() async {
+    handovers++;
+    onHandOver?.call();
+  }
+
+  @override
+  Future<void> releaseWifi({bool forget = true}) async => releases.add(forget);
+}
 
 void main() {
   group('X25519', () {
@@ -364,6 +449,7 @@ void main() {
       expect(p.address, '192.168.43.1');
       expect(p.share?.hostId, host.publicKey);
       expect(p.share?.hotspot, isTrue);
+      expect(p.share?.wifi, isNull);
       final moved = p.withAddress('192.168.50.1', port: 51825);
       expect((moved.id, moved.address, moved.port), (p.id, '192.168.50.1', 51825));
       expect(moved.share?.hostId, host.publicKey);
@@ -389,6 +475,34 @@ void main() {
       expect(parsed.profiles, hasLength(1));
       expect(parsed.profiles.first.share?.hostId, host.publicKey);
       expect(parsed.profiles.first.share?.hotspot, isFalse);
+    });
+
+    test('a pairing over the sharing phone\'s own hotspot keeps its name and password, for the VPN', () {
+      final keys = WgKeys.generate();
+      final host = WgKeys.generate();
+      for (final wifi in const [
+        _hotspotWifi,
+        ShareWifi(ssid: 'Sara’s hotspot #2', pass: 'p&ss=w+rd %20?', security: 'wpa3'),
+        ShareWifi(ssid: 'Open one', security: 'open'),
+      ]) {
+        final link = ShareConfig.clientLink(
+          privateKey: keys.privateKey,
+          hostId: host.publicKey,
+          hostName: 'Galaxy J7',
+          address: '10.250.77.3',
+          endpointHost: '192.168.43.1',
+          port: 51820,
+          hotspot: true,
+          wifi: wifi,
+        );
+        expect(ShareConfig.isShareLink(link), isTrue);
+        final p = ShareLinkParser.parse(link);
+        expect(p.share?.wifi, wifi, reason: wifi.ssid);
+        expect(p.share?.hotspot, isTrue);
+        // Kept in the stored link, and when the endpoint moves.
+        expect(ShareLinkParser.parse(p.link).share?.wifi, wifi);
+        expect(p.withAddress('192.168.49.1').share?.wifi, wifi);
+      }
     });
   });
 
@@ -439,6 +553,127 @@ void main() {
       expect(odd.addresses, ['192.168.1.20']);
       expect(odd.hostName, hasLength(48));
       expect(odd.hostName, endsWith('…'));
+    });
+
+    test('a QR code carries the hotspot IRNet turned on there, which reads back', () {
+      final invite = ShareInvite(code: '042917', hostId: id, addresses: ['192.168.43.1'], wifi: _hotspotWifi);
+      expect(ShareInvite.parse(invite.toUri())!.wifi, _hotspotWifi);
+      expect(invite.toUri(), isNot(contains('ws=')), reason: 'WPA2, the usual kind, is left out');
+      for (final wifi in const [
+        ShareWifi(ssid: 'S;x,y:"z"', pass: r'p\a;s,s:"w"', security: 'wpa3'),
+        ShareWifi(ssid: 'Open one', security: 'open'),
+      ]) {
+        expect(ShareInvite.parse(ShareInvite(code: '042917', hostId: id, wifi: wifi).toUri())!.wifi, wifi);
+      }
+      expect(ShareInvite.parse(ShareInvite(code: '042917', hostId: id).toUri())!.wifi, isNull);
+
+      // One no phone could join reads as none; the invite still pairs.
+      final good = Uri.parse(invite.toUri());
+      ShareInvite? withQuery(Map<String, String> q) =>
+          ShareInvite.parse(good.replace(queryParameters: {...good.queryParameters, ...q}).toString());
+      for (final q in [
+        {'w': ''},
+        {'w': 'x' * 33},
+        {'wp': 'short'},
+        {'wp': 'x' * 64},
+      ]) {
+        final odd = withQuery(q)!;
+        expect(odd.wifi, isNull, reason: '$q');
+        expect(odd.code, '042917');
+      }
+      // An unknown kind is taken for WPA2; an open one drops any password.
+      expect(withQuery({'ws': 'wep'})!.wifi?.security, 'wpa2');
+      expect(withQuery({'ws': 'open'})!.wifi, const ShareWifi(ssid: 'AndroidShare_5521', security: 'open'));
+    });
+
+    test('a device without IRNet joins the hotspot from the standard Wi-Fi QR code', () {
+      expect(_hotspotWifi.toQr(), 'WIFI:T:WPA;S:AndroidShare_5521;P:q7w8e9r0t1;;');
+      expect(const ShareWifi(ssid: 'a;b,c', pass: r'p:"q"\r', security: 'wpa3').toQr(),
+          r'WIFI:T:SAE;S:a\;b\,c;P:p\:\"q\"\\r;;');
+      expect(const ShareWifi(ssid: 'Open one', security: 'open').toQr(), 'WIFI:T:nopass;S:Open one;;');
+    });
+  });
+
+  group('own hotspot', () {
+    test('the share service\'s report reads back, and only while sharing', () {
+      const on = {'state': 'on', 'ssid': 'AndroidShare_5521', 'pass': 'q7w8e9r0t1', 'security': 'wpa2', 'iface': 'wlan0'};
+      final sharing = ShareHostStatus.fromMap({'running': true, 'hotspot': on});
+      expect(sharing.hotspot.on, isTrue);
+      expect(sharing.hotspot.wifi, _hotspotWifi);
+      expect(sharing.hotspot.iface, 'wlan0');
+      expect(sharing, ShareHostStatus.fromMap({'running': true, 'hotspot': Map.of(on)}));
+      expect(ShareHostStatus.fromMap({'running': false, 'hotspot': on}).hotspot, const ShareHotspotStatus());
+
+      final failed = ShareHostStatus.fromMap({
+        'running': true,
+        'hotspot': {'state': 'failed', 'reason': 'location'},
+      });
+      expect((failed.hotspot.state, failed.hotspot.reason, failed.hotspot.wifi), ('failed', 'location', null));
+      expect(failed == sharing, isFalse);
+      expect(ShareHostStatus.fromMap({'running': true, 'hotspot': {'state': 'starting'}}).hotspot.starting, isTrue);
+      // A name no device could join isn't on.
+      expect(ShareHostStatus.fromMap({'running': true, 'hotspot': {'state': 'on', 'ssid': ''}}).hotspot.on, isFalse);
+    });
+
+    test('it starts once allowed, and with Location on where Android needs that', () {
+      expect(const HotspotAccess(permission: 'granted').ready, isTrue);
+      expect(const HotspotAccess(permission: 'denied').ready, isFalse);
+      expect(const HotspotAccess(permission: 'granted', needsLocation: true, locationOn: false).ready, isFalse);
+      expect(const HotspotAccess(permission: 'granted', locationOn: false).ready, isTrue);
+      expect(const HotspotAccess(permission: 'granted', supported: false).ready, isFalse);
+      final m = HotspotAccess.fromMap({'permission': 'blocked', 'needsLocation': true, 'locationOn': false});
+      expect((m.permission, m.supported, m.needsLocation, m.locationOn), ('blocked', true, true, false));
+      expect(HotspotAccess.fromMap({}).permission, 'notDetermined');
+    });
+
+    test('a joined hotspot reaches its own subnet only', () {
+      const j = WifiJoin(joined: true, addresses: ['192.168.43.20/24', 'fe80::1/64'], gateway: '192.168.43.1');
+      expect(j.reaches('192.168.43.1'), isTrue);
+      expect(j.reaches('192.168.43.254'), isTrue);
+      expect(j.reaches('192.168.44.1'), isFalse);
+      expect(j.reaches('10.0.0.1'), isFalse);
+      expect(j.reaches('not an address'), isFalse);
+      expect(const WifiJoin(joined: true, addresses: ['10.1.2.3/8']).reaches('10.200.0.1'), isTrue);
+      expect(const WifiJoin(joined: true, addresses: ['10.1.2.3']).reaches('10.1.2.4'), isFalse);
+      expect(const WifiJoin.failed('wifi_off').joined, isFalse);
+    });
+
+    test('the VPN config says which outbound goes over the sharing phone\'s hotspot', () {
+      final host = WgKeys.generate();
+      final p = ShareLinkParser.parse(ShareConfig.clientLink(
+        privateKey: WgKeys.generate().privateKey,
+        hostId: host.publicKey,
+        hostName: 'Galaxy J7',
+        address: '10.250.77.3',
+        endpointHost: '192.168.43.1',
+        port: 51820,
+        hotspot: true,
+        wifi: _hotspotWifi,
+      ));
+      for (final config in [
+        XrayConfigBuilder.connection(p, socksPort: 10808, httpPort: 10809),
+        XrayConfigBuilder.androidTunnel(p, socksPort: 10808, httpPort: 10809),
+      ]) {
+        expect(ShareConfig.markHotspotRelay(config, hostId: WgKeys.generate().publicKey, wifi: _hotspotWifi), isFalse);
+        expect(config, isNot(contains(ShareConfig.hotspotRelayKey)));
+        expect(ShareConfig.markHotspotRelay(config, hostId: host.publicKey, wifi: _hotspotWifi), isTrue);
+        final mark = config[ShareConfig.hotspotRelayKey] as Map;
+        final wg = (config['outbounds'] as List).cast<Map>().singleWhere((o) => o['protocol'] == 'wireguard');
+        expect(mark, {
+          'tag': wg['tag'],
+          'ssid': 'AndroidShare_5521',
+          'pass': 'q7w8e9r0t1',
+          'security': 'wpa2',
+        });
+        // The relay is on loopback: an interface binding (Xray TUN mode's
+        // placeholder) made Xray drop every packet to it ("no such device").
+        // The other outbounds keep theirs for the VPN service to set.
+        expect(((wg['streamSettings'] as Map?)?['sockopt'] as Map?)?['interface'], isNull);
+        if ((config['inbounds'] as List).cast<Map>().any((i) => i['protocol'] == 'tun')) {
+          final direct = (config['outbounds'] as List).cast<Map>().singleWhere((o) => o['tag'] == 'direct');
+          expect(direct['streamSettings']['sockopt']['interface'], XrayConfigBuilder.unboundInterface);
+        }
+      }
     });
   });
 
@@ -674,6 +909,57 @@ void main() {
       again.dispose();
     });
 
+    test('its ports are never ones the system gives to outgoing connections', () async {
+      // Any app's connection can hold one of those, and then nothing can
+      // listen there ("Address already in use").
+      for (final port in [ShareNet.defaultPort, ShareNet.pairPort, ShareNet.discoveryPort]) {
+        expect(port, inInclusiveRange(1024, ShareNet.outgoingPorts - 1));
+      }
+      // Android's share service answers on the port the app asks on.
+      expect(File('android/app/src/main/kotlin/com/buildtoapp/ir_net/VpnShareService.kt').readAsStringSync(),
+          contains('const val DISCOVERY_PORT = ${ShareNet.discoveryPort}'));
+      // Old hotspot handles are kept by the process, not by one start of
+      // sharing: Android closing one turns off the hotspot that runs now.
+      final hotspot =
+          File('android/app/src/main/kotlin/com/buildtoapp/ir_net/ShareHotspot.kt').readAsStringSync();
+      expect(hotspot.indexOf('private val ended'),
+          inInclusiveRange(hotspot.indexOf('companion object'), hotspot.indexOf('private val main')));
+
+      ShareController controller(_MemStore store, {Future<void> Function()? reconnect}) => ShareController(
+          store: store,
+          host: _FakeHost(),
+          vpnConnected: () => true,
+          reconnectVpn: reconnect ?? () async {},
+          pairPort: 0);
+      for (var i = 0; i < 20; i++) {
+        final share = controller(_MemStore());
+        await share.load();
+        await share.setEnabled(true);
+        expect(share.entry!.port, inInclusiveRange(1024, ShareNet.outgoingPorts - 1));
+        share.dispose();
+      }
+
+      // Ports saved by an earlier build move when sharing is turned on, and
+      // the running VPN is started again with the new entry.
+      final store = _MemStore();
+      final first = controller(store);
+      await first.load();
+      await first.setEnabled(true);
+      await first.setEnabled(false);
+      first.dispose();
+      (store.share!['entry'] as Map)['port'] = 45000;
+      store.share!['port'] = 51820;
+      var reconnects = 0;
+      final again = controller(store, reconnect: () async => reconnects++);
+      await again.load();
+      expect((again.entry!.port, again.settings!.port), (45000, 51820));
+      await again.setEnabled(true);
+      expect(again.entry!.port, lessThan(ShareNet.outgoingPorts));
+      expect(again.settings!.port, lessThan(ShareNet.outgoingPorts));
+      expect(reconnects, 1);
+      again.dispose();
+    });
+
     test('pairing again from the same device keeps its one entry and address', () async {
       final sharing = ShareController(
           store: _MemStore(), host: _FakeHost(), vpnConnected: () => true, reconnectVpn: () async {}, pairPort: 0);
@@ -724,12 +1010,12 @@ void main() {
       await share.makeQr(
           deviceName: 'iPhone', endpoint: const ShareAddress(address: '192.168.43.1', interface: 'ap0', label: 'Hotspot', hotspot: true));
       expect(host.runs.last.textOn, endsWith('1 device can use IRNet\'s VPN through this computer'));
-      expect(host.runs.last.textOff, 'IRNet\'s VPN is off, so your device uses this computer\'s normal internet');
+      expect(host.runs.last.textOff, 'IRNet\'s VPN is off, so the other device is online as a regular hotspot');
       await share.makeQr(
           deviceName: 'iPad', endpoint: const ShareAddress(address: '192.168.43.1', interface: 'ap0', label: 'Hotspot', hotspot: true));
-      expect(host.runs.last.textOff, 'IRNet\'s VPN is off, so your 2 devices use this computer\'s normal internet');
+      expect(host.runs.last.textOff, 'IRNet\'s VPN is off, so other devices are online as a regular hotspot');
       await share.setRoute(ShareRoute.irnet);
-      expect(host.runs.last.textOff, 'IRNet\'s VPN is off, so your 2 devices are offline');
+      expect(host.runs.last.textOff, 'IRNet\'s VPN is off, so other devices are cut off from the internet');
       share.dispose();
     });
 
@@ -932,6 +1218,304 @@ void main() {
         expect(used.address, '192.168.43.1');
         expect(used.port, 51820);
         expect(engine.connects, hasLength(2));
+      } finally {
+        await bloc.dispose();
+        await tmp.delete(recursive: true);
+        sharing.dispose();
+      }
+    });
+
+    test('on Android, sharing turns IRNet\'s own hotspot on, and its QR code carries it', () async {
+      final host = _AndroidHost()
+        ..access = const HotspotAccess(permission: 'notDetermined')
+        ..onRequest = const HotspotAccess(permission: 'granted');
+      final sharing = ShareController(
+          store: _MemStore(), host: host, vpnConnected: () => true, reconnectVpn: () async {}, pairPort: 0);
+      await sharing.load();
+      await sharing.setEnabled(true);
+      // Asked for while sharing turns on.
+      expect(host.requests, [true]);
+      expect(sharing.hotspotAccess?.granted, isTrue);
+      expect(host.runs.last.hotspot, isTrue);
+      expect(host.runs.last.toJson()['hotspot'], isTrue);
+      expect(sharing.hotspot.on, isTrue);
+      await sharing.openPairing();
+      expect(ShareInvite.parse(sharing.invite(const [_wifi])!.toUri())!.wifi, _hotspotWifi);
+
+      // Off, it's out of the QR code.
+      host.report(const ShareHotspotStatus(state: 'failed', reason: 'stopped'));
+      expect(sharing.invite(const [_wifi])!.wifi, isNull);
+      await sharing.closePairing();
+
+      // A computer runs no hotspot, and asks for nothing.
+      final desktop = _FakeHost();
+      final computer = ShareController(
+          store: _MemStore(), host: desktop, vpnConnected: () => true, reconnectVpn: () async {}, pairPort: 0);
+      await computer.load();
+      await computer.setEnabled(true);
+      expect(desktop.runs.last.hotspot, isFalse);
+      expect(computer.hotspotAccess, isNull);
+      computer.dispose();
+      sharing.dispose();
+    });
+
+    test('IRNet\'s hotspot starts again once what kept it off is fixed, and only then', () async {
+      final host = _AndroidHost()
+        ..access = const HotspotAccess(permission: 'denied')
+        ..hotspotOnRun = const ShareHotspotStatus(state: 'failed', reason: 'permission');
+      final sharing = ShareController(
+          store: _MemStore(), host: host, vpnConnected: () => true, reconnectVpn: () async {}, pairPort: 0);
+      await sharing.load();
+      await sharing.setEnabled(true);
+      expect(sharing.enabled, isTrue, reason: 'sharing goes on without it');
+      expect(sharing.hotspot.reason, 'permission');
+      final runs = host.runs.length;
+
+      // Still not allowed: nothing to start.
+      await sharing.ensureHotspot();
+      expect(host.runs, hasLength(runs));
+      expect(host.requests.last, isFalse, reason: 'only "Allow" asks');
+
+      // Allowed since, in IRNet's settings.
+      host
+        ..access = const HotspotAccess(permission: 'granted')
+        ..hotspotOnRun = const ShareHotspotStatus(state: 'on', wifi: _hotspotWifi);
+      await sharing.ensureHotspot();
+      expect(host.runs, hasLength(runs + 1));
+      expect(sharing.hotspot.on, isTrue);
+
+      // On: left alone.
+      await sharing.ensureHotspot(force: true);
+      expect(host.runs, hasLength(runs + 1));
+
+      // Android refused (the phone's own hotspot was on): tried again only
+      // when Add a device opens.
+      host.report(const ShareHotspotStatus(state: 'failed', reason: 'busy'));
+      await sharing.ensureHotspot();
+      expect(host.runs, hasLength(runs + 1));
+      await sharing.ensureHotspot(force: true);
+      expect(host.runs, hasLength(runs + 2));
+
+      // Turned off outside IRNet: on again.
+      host.report(const ShareHotspotStatus(state: 'failed', reason: 'stopped'));
+      await sharing.ensureHotspot();
+      expect(host.runs, hasLength(runs + 3));
+
+      // Sharing off: nothing.
+      await sharing.setEnabled(false);
+      await sharing.ensureHotspot(force: true);
+      expect(host.runs, hasLength(runs + 3));
+      sharing.dispose();
+    });
+
+    test('"Allow" asks for the hotspot\'s permission, or opens IRNet\'s settings once Android won\'t ask', () async {
+      final host = _AndroidHost()
+        ..access = const HotspotAccess(permission: 'blocked')
+        ..hotspotOnRun = const ShareHotspotStatus(state: 'failed', reason: 'permission');
+      final sharing = ShareController(
+          store: _MemStore(), host: host, vpnConnected: () => true, reconnectVpn: () async {}, pairPort: 0);
+      await sharing.load();
+      await sharing.setEnabled(true);
+      expect(sharing.hotspotAccess?.permission, 'blocked');
+      final runs = host.runs.length;
+      await sharing.allowHotspot();
+      expect(host.appSettingsOpened, 1);
+      expect(host.requests, [true], reason: 'asked only when sharing turned on');
+      expect(host.runs, hasLength(runs));
+
+      // Not for good: "Allow" asks, and starts it once allowed.
+      host
+        ..access = const HotspotAccess(permission: 'denied')
+        ..onRequest = const HotspotAccess(permission: 'granted')
+        ..hotspotOnRun = const ShareHotspotStatus(state: 'on', wifi: _hotspotWifi);
+      await sharing.ensureHotspot();
+      expect(sharing.hotspotAccess?.permission, 'denied');
+      await sharing.allowHotspot();
+      expect(host.requests.last, isTrue);
+      expect(host.appSettingsOpened, 1);
+      expect(host.runs, hasLength(runs + 1));
+      expect(sharing.hotspot.on, isTrue);
+      sharing.dispose();
+    });
+
+    test('a QR code with the sharing phone\'s hotspot joins it, pairs over it, and hands it to the VPN', () async {
+      final sharing = ShareController(
+          store: _MemStore(), host: _AndroidHost(), vpnConnected: () => true, reconnectVpn: () async {}, pairPort: 0);
+      await sharing.load();
+      await sharing.setEnabled(true);
+      await sharing.openPairing();
+      // The QR code also has an address on another network, which this
+      // phone isn't on.
+      final invite = sharing.invite(const [
+        ShareAddress(address: '10.0.0.7', interface: 'wlan0', label: 'Wi-Fi', hotspot: false),
+        ShareAddress(address: '192.168.43.1', interface: 'ap0', label: 'Hotspot', hotspot: true),
+      ])!;
+      expect(invite.wifi, _hotspotWifi);
+
+      final phone = _AndroidHost();
+      final client = _PickyClient(lan: '192.168.43.1');
+      final finder = _FakeFinder(const []);
+      final joining = ShareController(
+          store: _MemStore(),
+          host: phone,
+          vpnConnected: () => false,
+          reconnectVpn: () async {},
+          links: _NoLinks(),
+          finder: finder,
+          pairingClient: client);
+      final steps = <ShareJoinStep>[];
+      final link = await joining.pair('', invite: invite, onStep: steps.add);
+      expect(steps, [ShareJoinStep.joiningWifi, ShareJoinStep.pairing]);
+      expect(phone.joins.single.wifi, _hotspotWifi);
+      expect(phone.joins.single.targets, ['10.0.0.7', '192.168.43.1']);
+      // The joined hotspot's address first.
+      expect(client.tried, ['192.168.43.1']);
+      final p = ShareLinkParser.parse(link);
+      expect(p.address, '192.168.43.1');
+      expect(p.share?.hotspot, isTrue);
+      expect(p.share?.wifi, _hotspotWifi, reason: 'the VPN joins it too');
+      expect(sharing.devices, hasLength(1));
+      // Handed to the VPN before that connects: Android serves one request
+      // for the hotspot at a time.
+      expect(phone.handovers, 1);
+      expect(phone.releases, isEmpty);
+      await joining.finishJoin(connected: true);
+      expect(phone.releases, [false], reason: 'Android 9 keeps the network it saved, for the VPN');
+      await joining.finishJoin(connected: true);
+      expect(phone.releases, [false]);
+
+      // Connecting doesn't look for the sharing phone: only the VPN, on its
+      // hotspot, can reach it.
+      expect(await joining.resolve(p), same(p));
+      expect(finder.asked, isEmpty);
+      joining.dispose();
+      sharing.dispose();
+    });
+
+    test('a hotspot this phone can\'t join says what to do, and nothing is paired without it', () async {
+      final phone = _AndroidHost()..joinAnswer = const WifiJoin.failed('unavailable');
+      final client = _PickyClient();
+      final joining = ShareController(
+          store: _MemStore(),
+          host: phone,
+          vpnConnected: () => false,
+          reconnectVpn: () async {},
+          links: _NoLinks(),
+          finder: _FakeFinder(const []),
+          pairingClient: client);
+      final invite = ShareInvite(
+          code: '123456', hostId: WgKeys.generate().publicKey, addresses: ['192.168.43.1'], wifi: _hotspotWifi);
+      Matcher says(String message) => throwsA(isA<PairingException>().having((e) => e.message, 'message', message));
+      await expectLater(
+          joining.pair('', invite: invite),
+          says('Couldn\'t join the sharing device\'s hotspot “AndroidShare_5521”. Keep the phones close, scan again, '
+              'and tap Connect if Android asks.'));
+      phone.joinAnswer = const WifiJoin.failed('wifi_off');
+      await expectLater(joining.pair('', invite: invite),
+          says('Turn Wi-Fi on, then scan again: IRNet joins the sharing device\'s hotspot over it.'));
+      phone.joinAnswer = const WifiJoin.failed('error');
+      await expectLater(
+          joining.pair('', invite: invite),
+          says('Couldn\'t join the sharing device\'s hotspot “AndroidShare_5521”. Join it in Wi-Fi settings '
+              '(password: q7w8e9r0t1), then scan again.'));
+      expect(client.tried, isEmpty);
+      expect(phone.handovers, 0);
+      expect(phone.releases, isEmpty);
+      joining.dispose();
+    });
+
+    test('pairing that fails over the joined hotspot lets it go', () async {
+      final sharing = ShareController(
+          store: _MemStore(), host: _AndroidHost(), vpnConnected: () => true, reconnectVpn: () async {}, pairPort: 0);
+      await sharing.load();
+      await sharing.setEnabled(true);
+      final code = await sharing.openPairing();
+      final phone = _AndroidHost();
+      final joining = ShareController(
+          store: _MemStore(),
+          host: phone,
+          vpnConnected: () => false,
+          reconnectVpn: () async {},
+          links: _NoLinks(),
+          finder: _FakeFinder(const []),
+          pairingClient: _PickyClient(lan: '192.168.43.1'));
+      // An old QR code: the code there has changed since.
+      final stale = ShareInvite(
+          code: code == '111111' ? '222222' : '111111',
+          hostId: sharing.settings!.publicKey,
+          addresses: ['192.168.43.1'],
+          port: sharing.pairingPort!,
+          wifi: _hotspotWifi);
+      await expectLater(joining.pair('', invite: stale), throwsA(isA<PairingException>()));
+      expect(phone.joins, hasLength(1));
+      expect(phone.handovers, 0);
+      expect(phone.releases, [true]);
+      await joining.finishJoin(connected: false);
+      expect(phone.releases, [true], reason: 'already let go');
+      joining.dispose();
+      sharing.dispose();
+    });
+
+    test('a computer, which can\'t join the hotspot by itself, is told to join it first', () async {
+      final joining = ShareController(
+          store: _MemStore(),
+          host: _FakeHost(),
+          vpnConnected: () => false,
+          reconnectVpn: () async {},
+          links: _NoLinks(),
+          finder: _FakeFinder(const []),
+          pairingClient: _PickyClient(dead: {'192.168.43.1'}));
+      final invite = ShareInvite(
+          code: '123456', hostId: WgKeys.generate().publicKey, addresses: ['192.168.43.1'], wifi: _hotspotWifi);
+      await expectLater(
+          joining.pair('', invite: invite),
+          throwsA(isA<PairingException>().having((e) => e.message, 'message',
+              'Join the sharing device\'s Wi-Fi “AndroidShare_5521” on this device first (password: q7w8e9r0t1), '
+              'then scan again.')));
+      joining.dispose();
+    });
+
+    test('joining over the sharing phone\'s hotspot lets it go to the VPN once that\'s up', () async {
+      final sharing = ShareController(
+          store: _MemStore(), host: _AndroidHost(), vpnConnected: () => true, reconnectVpn: () async {}, pairPort: 0);
+      await sharing.load();
+      await sharing.setEnabled(true);
+      await sharing.openPairing();
+      final phone = _AndroidHost();
+      final finder = _FakeFinder(const []);
+      final tmp = await Directory.systemTemp.createTemp('irnet_join');
+      final engine = FakeEngine(tmp);
+      int? connectsAtHandover;
+      phone.onHandOver = () => connectsAtHandover = engine.connects.length;
+      final bloc = V2rayBloc(
+        engine: engine,
+        waitForNetwork: () async {},
+        share: ShareController(
+          store: _MemStore(),
+          host: phone,
+          vpnConnected: () => false,
+          reconnectVpn: () async {},
+          links: _NoLinks(),
+          finder: finder,
+          pairingClient: _PickyClient(lan: '192.168.43.1'),
+        ),
+      );
+      try {
+        await bloc.initialize();
+        final invite = sharing.invite(const [
+          ShareAddress(address: '192.168.43.1', interface: 'ap0', label: 'Hotspot', hotspot: true),
+        ])!;
+        final added = await bloc.joinShare(invite.code, invite: invite);
+        expect(added.share?.wifi, _hotspotWifi);
+        bool switched(V2rayState s) => s.connection.isConnected && s.connection.profileId == added.id;
+        if (!switched(bloc.value)) await bloc.state.firstWhere(switched).timeout(const Duration(seconds: 5));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(connectsAtHandover, 0, reason: 'IRNet lets go of the hotspot before the VPN asks for it');
+        expect(phone.releases, [false], reason: 'the VPN holds it now');
+        final used = engine.connects.single.profiles.single;
+        expect(used.share?.wifi, _hotspotWifi);
+        expect((used.address, used.port), ('192.168.43.1', ShareNet.defaultPort));
+        expect(finder.asked, isEmpty);
       } finally {
         await bloc.dispose();
         await tmp.delete(recursive: true);

@@ -13,6 +13,8 @@ import android.util.Log;
 
 import androidx.annotation.Nullable;
 
+import com.github.blueboytm.flutter_v2ray.v2ray.V2rayConnectionCoordinator;
+import com.github.blueboytm.flutter_v2ray.v2ray.V2raySession;
 import com.github.blueboytm.flutter_v2ray.v2ray.core.V2rayCoreManager;
 import com.github.blueboytm.flutter_v2ray.v2ray.interfaces.V2rayServicesListener;
 import com.github.blueboytm.flutter_v2ray.v2ray.utils.AppConfigs;
@@ -23,7 +25,9 @@ public class V2rayProxyOnlyService extends Service implements V2rayServicesListe
     private V2rayDelayReceiver delayReceiver;
     private HandlerThread stopCommandThread;
     private BroadcastReceiver stopCommandReceiver;
-
+    private volatile V2rayConfig v2rayConfig;
+    /** IRNet patch 7: stopped, so a start still waiting for its turn must not run. */
+    private volatile boolean stopped;
 
 
     @Override
@@ -35,19 +39,7 @@ public class V2rayProxyOnlyService extends Service implements V2rayServicesListe
             @Override public void onReceive(Context context, Intent intent) {
                 if (intent == null || !"PROXY_ONLY".equals(intent.getStringExtra("MODE"))) return;
                 Log.i("V2RAY_PROXY_SERVICE", "Received direct STOP command in daemon process");
-                stopSelf();
-                new Thread(() -> {
-                    try {
-                        V2rayCoreManager manager = V2rayCoreManager.getInstance();
-                        if (manager.v2rayServicesListener == V2rayProxyOnlyService.this) manager.stopCore();
-                    } catch (Exception e) {
-                        Log.e("V2RAY_PROXY_SERVICE", "Failed direct core stop", e);
-                    } finally {
-                        com.github.blueboytm.flutter_v2ray.v2ray.V2rayConnectionCoordinator.notifyDaemonStopped(
-                                getApplicationContext(),
-                                com.github.blueboytm.flutter_v2ray.v2ray.V2rayConnectionCoordinator.DAEMON_PROXY);
-                    }
-                }, "V2Ray_ProxyDirectShutdown").start();
+                stopUpTo(intent.getLongExtra(V2rayConnectionCoordinator.EXTRA_SESSION, V2raySession.NONE));
             }
         };
         IntentFilter stopFilter = new IntentFilter(
@@ -86,8 +78,8 @@ public class V2rayProxyOnlyService extends Service implements V2rayServicesListe
             return START_NOT_STICKY;
         }
         if (startCommand == AppConfigs.V2RAY_SERVICE_COMMANDS.START_SERVICE) {
-            V2rayConfig v2rayConfig = (V2rayConfig) intent.getSerializableExtra("V2RAY_CONFIG");
-            if (v2rayConfig == null) {
+            final V2rayConfig configToStart = (V2rayConfig) intent.getSerializableExtra("V2RAY_CONFIG");
+            if (configToStart == null) {
                 Log.e("V2RAY_PROXY_SERVICE", "Missing V2Ray configuration");
                 stopSelfResult(startId);
                 return START_NOT_STICKY;
@@ -95,30 +87,45 @@ public class V2rayProxyOnlyService extends Service implements V2rayServicesListe
             // A foreground service MUST call startForeground() promptly,
             // before any potentially blocking native Xray initialization.
             try {
-                V2rayCoreManager.showNotification(this, v2rayConfig);
+                V2rayCoreManager.showNotification(this, configToStart);
             } catch (RuntimeException e) {
                 Log.e("V2RAY_PROXY_SERVICE", "Foreground promotion failed", e);
                 stopSelfResult(startId);
                 return START_NOT_STICKY;
             }
+            // IRNet patch 7: as in V2rayVPNService.
+            synchronized (this) {
+                v2rayConfig = configToStart;
+                stopped = false;
+                if (isStopped(configToStart)) {
+                    Log.i("V2RAY_PROXY_SERVICE", "Stopped before its start got here");
+                    stopProxy();
+                    return START_NOT_STICKY;
+                }
+            }
             // Never block the Android main thread in CoreController.startLoop().
-            final V2rayConfig configToStart = v2rayConfig;
             new Thread(() -> {
-                try {
-                    V2rayCoreManager manager = V2rayCoreManager.getInstance();
-                    manager.setUpListener(V2rayProxyOnlyService.this);
-                    if (!manager.isV2rayCoreRunning() &&
-                            !manager.startCore(configToStart)) {
-                        Log.e("V2RAY_PROXY_SERVICE", "Native core failed to start");
-                        stopSelf();
+                synchronized (V2rayCoreManager.CORE_LOCK) {
+                    if (isStopped(configToStart)) {
+                        Log.i("V2RAY_PROXY_SERVICE", "Stopped again before it started");
+                        return;
                     }
-                } catch (Exception e) {
-                    Log.e("V2RAY_PROXY_SERVICE", "Native core start failed", e);
-                    stopSelf();
+                    try {
+                        V2rayCoreManager manager = V2rayCoreManager.getInstance();
+                        manager.beginSession(V2rayProxyOnlyService.this, configToStart.SESSION);
+                        if (!manager.isV2rayCoreRunning() &&
+                                !manager.startCore(configToStart)) {
+                            Log.e("V2RAY_PROXY_SERVICE", "Native core failed to start");
+                            stopProxy();
+                        }
+                    } catch (Exception e) {
+                        Log.e("V2RAY_PROXY_SERVICE", "Native core start failed", e);
+                        stopProxy();
+                    }
                 }
             }, "V2Ray_CoreStartup").start();
         } else if (startCommand.equals(AppConfigs.V2RAY_SERVICE_COMMANDS.STOP_SERVICE)) {
-            V2rayCoreManager.getInstance().stopCore();
+            stopProxy();
             AppConfigs.V2RAY_CONFIG = null;
         } else if (startCommand.equals(AppConfigs.V2RAY_SERVICE_COMMANDS.MEASURE_DELAY)) {
             new Thread(() -> {
@@ -137,8 +144,44 @@ public class V2rayProxyOnlyService extends Service implements V2rayServicesListe
     }
 
 
+    /** IRNet patch 7: as in V2rayVPNService. */
+    private synchronized void stopUpTo(long session) {
+        V2rayCoreManager.STOPPED.stop(session);
+        V2rayConfig config = v2rayConfig;
+        if (config == null || !V2rayCoreManager.STOPPED.isOver(config.SESSION)) {
+            Log.i("V2RAY_PROXY_SERVICE", "Not a stop for the session here");
+            return;
+        }
+        stopProxy();
+    }
+
+    private boolean isStopped(V2rayConfig config) {
+        return stopped || config != v2rayConfig || V2rayCoreManager.STOPPED.isOver(config.SESSION);
+    }
+
+    private synchronized void stopProxy() {
+        if (stopped) return;
+        stopped = true;
+        stopForeground(true);
+        stopSelf();
+        // Shutdown of Go's native loop can block behind an in-flight delay
+        // request. Keep Android's service main thread responsive.
+        new Thread(() -> {
+            try {
+                V2rayCoreManager.getInstance().endSession(V2rayProxyOnlyService.this);
+            } catch (Exception e) {
+                Log.e("V2RAY_PROXY_SERVICE", "Native core stop failed", e);
+            } finally {
+                Log.i("V2RAY_PROXY_SERVICE", "Proxy cleanup finished; reporting daemon stopped");
+                V2rayConnectionCoordinator.notifyDaemonStopped(
+                        getApplicationContext(), V2rayConnectionCoordinator.DAEMON_PROXY);
+            }
+        }, "V2Ray_ProxyShutdown").start();
+    }
+
     @Override
     public void onDestroy() {
+        stopProxy();
         if (delayReceiver != null) {
             unregisterReceiver(delayReceiver);
             delayReceiver = null;
@@ -152,23 +195,6 @@ public class V2rayProxyOnlyService extends Service implements V2rayServicesListe
             stopCommandThread = null;
         }
         super.onDestroy();
-        // Shutdown of Go's native loop can block behind an in-flight delay
-        // request. Keep Android's service main thread responsive.
-        new Thread(() -> {
-            try {
-                V2rayCoreManager manager = V2rayCoreManager.getInstance();
-                if (manager.v2rayServicesListener == V2rayProxyOnlyService.this) {
-                    manager.stopCore();
-                }
-            } catch (Exception e) {
-                Log.e("V2RAY_PROXY_SERVICE", "Native core stop failed", e);
-            } finally {
-                Log.i("V2RAY_PROXY_SERVICE", "Proxy cleanup finished; reporting daemon stopped");
-                com.github.blueboytm.flutter_v2ray.v2ray.V2rayConnectionCoordinator.notifyDaemonStopped(
-                        getApplicationContext(),
-                        com.github.blueboytm.flutter_v2ray.v2ray.V2rayConnectionCoordinator.DAEMON_PROXY);
-            }
-        }, "V2Ray_ProxyShutdown").start();
     }
 
     @Nullable
@@ -194,10 +220,6 @@ public class V2rayProxyOnlyService extends Service implements V2rayServicesListe
 
     @Override
     public void stopService() {
-        try {
-            stopSelf();
-        } catch (Exception e) {
-            //ignore
-        }
+        stopProxy();
     }
 }

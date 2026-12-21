@@ -7,6 +7,7 @@ import android.content.IntentFilter;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import com.github.blueboytm.flutter_v2ray.v2ray.services.V2rayProxyOnlyService;
@@ -26,6 +27,11 @@ public final class V2rayConnectionCoordinator {
     public static final String ACTION_STOP_DAEMON =
             "com.github.blueboytm.flutter_v2ray.STOP_DAEMON";
     public static final String EXTRA_DAEMON = "DAEMON";
+    /**
+     * IRNet patch 7: in a status report, the V2raySession it's about; in a
+     * stop, the last one it ends.
+     */
+    public static final String EXTRA_SESSION = "SESSION";
     public static final String DAEMON_VPN = "VPN";
     public static final String DAEMON_PROXY = "PROXY";
 
@@ -33,7 +39,10 @@ public final class V2rayConnectionCoordinator {
     private static final Handler HANDLER = new Handler(Looper.getMainLooper());
     private static final long STOP_TIMEOUT_MS = 25000L;
 
-    private static volatile boolean requestedRunning;
+    /** IRNet patch 7: the session asked for, told apart from older ones. */
+    private static final V2raySession SESSION = new V2raySession();
+    /** IRNet patch 7: counts starts and stops, for a stop's late fallback. */
+    private static int commands;
     private static String requestedSignature;
     private static volatile AppConfigs.V2RAY_CONNECTION_MODES requestedMode;
     private static boolean awaitingVpn;
@@ -46,7 +55,7 @@ public final class V2rayConnectionCoordinator {
     private V2rayConnectionCoordinator() {}
 
     public static boolean isRequestedRunning() {
-        return requestedRunning;
+        return SESSION.isRunning();
     }
 
     public static void start(Context context, V2rayConfig config,
@@ -54,12 +63,14 @@ public final class V2rayConnectionCoordinator {
                              String signature) {
         final Context appContext = context.getApplicationContext();
         HANDLER.post(() -> {
-            if (requestedRunning && mode == requestedMode &&
+            if (SESSION.isRunning() && mode == requestedMode &&
                     signature.equals(requestedSignature)) {
                 Log.i(TAG, "Duplicate connect ignored for " + mode);
                 return;
             }
-            requestedRunning = true;
+            commands++;
+            final long session = SESSION.start(SystemClock.elapsedRealtimeNanos());
+            config.SESSION = session;
             requestedMode = mode;
             requestedSignature = signature;
             Log.i(TAG, "Starting transition to " + mode);
@@ -67,8 +78,7 @@ public final class V2rayConnectionCoordinator {
             // Do not use a stale, broadcast-backed connected state to decide
             // which daemon is active. Stop both possible daemon services.
             stopBothAndThen(appContext, () -> {
-                if (!requestedRunning || requestedMode != mode ||
-                        !signature.equals(requestedSignature)) return;
+                if (!SESSION.isCurrent(session)) return;
                 AppConfigs.V2RAY_CONNECTION_MODE = mode;
                 AppConfigs.V2RAY_CONFIG = config;
                 Intent startIntent = new Intent(appContext,
@@ -85,7 +95,7 @@ public final class V2rayConnectionCoordinator {
                     Log.i(TAG, "Start request dispatched for " + mode);
                 } catch (RuntimeException e) {
                     Log.e(TAG, "Unable to start service for " + mode, e);
-                    requestedRunning = false;
+                    SESSION.stop(session);
                     requestedSignature = null;
                     AppConfigs.V2RAY_CONFIG = null;
                     AppConfigs.V2RAY_STATE = AppConfigs.V2RAY_STATES.V2RAY_DISCONNECTED;
@@ -95,17 +105,21 @@ public final class V2rayConnectionCoordinator {
     }
 
     /**
-     * IRNet patch: gives [config] to the VPN that is running, which switches
+     * IRNet patch 8: gives [config] to the VPN that is running, which switches
      * to it without going down (V2rayVPNService.replace). start() would stop
      * it first, and every app would be outside the VPN until the new one is
      * up. Without a running VPN the service answers DISCONNECTED for this
-     * config's session, and the caller starts it the normal way.
+     * config's request, and the caller starts it the normal way.
+     *
+     * No new session (patch 7): the VPN goes on with the one it runs, and a
+     * new one would make its reports look old. The config carries the session
+     * followed here, for the service's DISCONNECTED when it has none to keep.
      */
     public static void replace(Context context, V2rayConfig config) {
         final Context appContext = context.getApplicationContext();
         HANDLER.post(() -> {
             clearStopWait();
-            requestedRunning = true;
+            config.SESSION = SESSION.current();
             requestedMode = AppConfigs.V2RAY_CONNECTION_MODES.VPN_TUN;
             // The VPN may turn it down, or be gone: a start() with the same
             // config that follows is not a duplicate.
@@ -133,7 +147,8 @@ public final class V2rayConnectionCoordinator {
     public static void stop(Context context) {
         final Context appContext = context.getApplicationContext();
         HANDLER.post(() -> {
-            requestedRunning = false;
+            final int command = ++commands;
+            SESSION.stop(SystemClock.elapsedRealtimeNanos());
             requestedSignature = null;
             requestedMode = null;
             pendingStart = null;
@@ -157,7 +172,9 @@ public final class V2rayConnectionCoordinator {
             // Send a direct command to receivers bound to dedicated HandlerThreads.
             requestDirectStop(appContext);
             HANDLER.postDelayed(() -> {
-                if (!requestedRunning) {
+                // IRNet patch 7: not once anything was started since. It
+                // would stop that one (a start stops what ran itself).
+                if (command == commands) {
                     Log.i(TAG, "Stop fallback: stopService for both daemons");
                     appContext.stopService(new Intent(appContext, V2rayVPNService.class));
                     appContext.stopService(new Intent(appContext, V2rayProxyOnlyService.class));
@@ -171,26 +188,53 @@ public final class V2rayConnectionCoordinator {
             Intent request = new Intent(ACTION_STOP_DAEMON);
             request.setPackage(context.getPackageName());
             request.putExtra("MODE", mode);
+            // IRNet patch 7: not the session asked for next, which this
+            // would end too if its start overtook it.
+            request.putExtra(EXTRA_SESSION, SESSION.over());
             context.sendBroadcast(request);
         }
     }
 
-    public static boolean acceptsStatusFrom(String serviceMode) {
-        AppConfigs.V2RAY_CONNECTION_MODES current = requestedMode;
-        return current == null || serviceMode == null || current.name().equals(serviceMode);
+    /**
+     * IRNet patch 7: whether a V2RAY_CONNECTION_INFO broadcast is about the
+     * VPN as it is now, not a late one from the session before.
+     */
+    public static boolean acceptsStatus(Intent status) {
+        return SESSION.accepts(status.getLongExtra(EXTRA_SESSION, V2raySession.NONE),
+                status.getSerializableExtra("STATE") == AppConfigs.V2RAY_STATES.V2RAY_DISCONNECTED);
     }
 
-    public static void onConnectionState(AppConfigs.V2RAY_STATES state, String serviceMode) {
-        if (state != AppConfigs.V2RAY_STATES.V2RAY_DISCONNECTED) return;
-        HANDLER.post(() -> {
-            // Late DISCONNECTED events from the old VPN must not reset a new
-            // proxy-only session (and vice versa).
-            if (!acceptsStatusFrom(serviceMode)) return;
-            if (pendingStart == null && stoppedReceiver == null) {
-                requestedRunning = false;
-                requestedSignature = null;
-            }
-        });
+    /**
+     * IRNet patch 7: a broadcast [acceptsStatus] turned down. A stopped
+     * session that says it's connected never got the stop (the VPN's process
+     * was only just starting), so it's told again: nothing else would end it.
+     */
+    static void onOldStatus(Context context, AppConfigs.V2RAY_STATES state, Intent status) {
+        if (state != AppConfigs.V2RAY_STATES.V2RAY_CONNECTED
+                || !SESSION.isOver(status.getLongExtra(EXTRA_SESSION, V2raySession.NONE))) return;
+        Log.i(TAG, "A stopped session says it's connected; stopping it again");
+        requestDirectStop(context.getApplicationContext());
+    }
+
+    /** Follows an accepted status broadcast (main thread, like every command here). */
+    static void onStatus(AppConfigs.V2RAY_STATES state, Intent status) {
+        // IRNet patch 7: by session id, so only this session's own end
+        // counts as its end, whenever it arrives.
+        if (!SESSION.follow(status.getLongExtra(EXTRA_SESSION, V2raySession.NONE),
+                state == AppConfigs.V2RAY_STATES.V2RAY_CONNECTED,
+                state == AppConfigs.V2RAY_STATES.V2RAY_DISCONNECTED)) return;
+        requestedSignature = null;
+        if (!SESSION.isRunning()) {
+            Log.i(TAG, "The VPN stopped");
+            return;
+        }
+        // The app's process is new, but the VPN's kept running.
+        requestedMode = AppConfigs.V2RAY_CONNECTION_MODES.PROXY_ONLY.name()
+                .equals(status.getStringExtra("SERVICE_MODE"))
+                ? AppConfigs.V2RAY_CONNECTION_MODES.PROXY_ONLY
+                : AppConfigs.V2RAY_CONNECTION_MODES.VPN_TUN;
+        AppConfigs.V2RAY_CONNECTION_MODE = requestedMode;
+        Log.i(TAG, "Found the VPN running in " + requestedMode);
     }
 
     private static void stopBothAndThen(Context context, Runnable startAction) {
@@ -234,7 +278,7 @@ public final class V2rayConnectionCoordinator {
                     // Never launch a new core on top of a daemon that has not
                     // completed teardown; doing so can leave the VPN stuck.
                     Log.e(TAG, "Daemon still running after stop timeout; canceling start");
-                    requestedRunning = false;
+                    SESSION.stop(SystemClock.elapsedRealtimeNanos());
                     requestedMode = null;
                     requestedSignature = null;
                     AppConfigs.V2RAY_CONFIG = null;

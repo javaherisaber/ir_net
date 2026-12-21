@@ -474,7 +474,15 @@ class ShareLinkParser {
       allowedIPs: _splitList(first(['allowedips'])),
       // Another IRNet's shared VPN (lib/v2ray/share).
       share: isWireGuardKey(first(['irnetshare']))
-          ? ShareTarget(hostId: first(['irnetshare']), hotspot: first(['irnethotspot']) == '1')
+          ? ShareTarget(
+              hostId: first(['irnetshare']),
+              hotspot: first(['irnethotspot']) == '1',
+              wifi: first(['irnetwifi']).isEmpty
+                  ? null
+                  : ShareWifi.from(first(['irnetwifi']), first(['irnetwifipass']), first(['irnetwifisec']).isEmpty
+                      ? 'wpa2'
+                      : first(['irnetwifisec'])),
+            )
           : null,
     );
     final cleanName = name.split(RegExp(r'[\r\n]')).first.replaceAll(RegExp(r'\s+'), ' ').trim();

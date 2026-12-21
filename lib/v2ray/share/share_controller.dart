@@ -38,9 +38,16 @@ class ShareQr {
   final SharedDevice device;
 }
 
+/// Where joining another device's share is (for the UI).
+enum ShareJoinStep {
+  /// Joining the hotspot the sharing device turned on (from its QR code).
+  joiningWifi,
+  pairing,
+}
+
 /// VPN sharing for the UI: this device's share (on or off, the route,
-/// paired devices, pairing codes, QR configs) and joining another device's
-/// share with its code.
+/// paired devices, pairing codes, QR configs, IRNet's own hotspot on
+/// Android) and joining another device's share with its code.
 class ShareController extends ChangeNotifier {
   ShareController({
     required V2rayStore store,
@@ -84,6 +91,11 @@ class ShareController extends ChangeNotifier {
   String? _error;
   StreamSubscription<ShareHostStatus>? _statusSub;
   bool _portRetried = false;
+  HotspotAccess? _access;
+
+  /// Paired over the sharing device's hotspot, which the VPN takes over next
+  /// (see [finishJoin]).
+  bool _handover = false;
 
   /// This platform can share (Android, desktop with the bundled core).
   bool get supported => host != null;
@@ -103,6 +115,18 @@ class ShareController extends ChangeNotifier {
 
   /// What every VPN config gets once sharing was set up (null before).
   ShareEntry? get entry => _settings?.entry;
+
+  /// Android: IRNet's own hotspot for the other devices, while sharing.
+  ShareHotspotStatus get hotspot => _status.hotspot;
+
+  /// Android: the hotspot turned off while sharing stays on, so nothing
+  /// reaches this phone over it (some phones end one no device uses,
+  /// Samsung's after 20 minutes).
+  bool get hotspotWentOff =>
+      enabled && _status.running && _status.hotspot.state == 'off' && _status.hotspot.reason == 'stopped';
+
+  /// Android: what the hotspot was last allowed (null until checked).
+  HotspotAccess? get hotspotAccess => _access;
 
   /// Reads the saved settings and resumes sharing; once, however often called.
   Future<void> load() => _loading ??= _load();
@@ -179,11 +203,14 @@ class ShareController extends ChangeNotifier {
     }
   }
 
+  /// One that outgoing connections never use (see [ShareNet.outgoingPorts]).
+  static int _randomPort(Random random) => 20000 + random.nextInt(ShareNet.outgoingPorts - 20000);
+
   static Future<int?> _freeUdpPort({Set<int> avoid = const {}}) async {
     final random = Random();
     final candidates = [
       for (var p = ShareNet.defaultPort; p < ShareNet.defaultPort + 10; p++) p,
-      for (var i = 0; i < 20; i++) 40000 + random.nextInt(20000),
+      for (var i = 0; i < 20; i++) _randomPort(random),
     ];
     for (final port in candidates) {
       if (avoid.contains(port)) continue;
@@ -213,12 +240,17 @@ class ShareController extends ChangeNotifier {
       var s = _ensureSettings();
       var needsReconnect = false;
       if (on) {
-        if (s.entry == null) {
+        // IRNet's own hotspot needs a permission (location access on Android
+        // 12 and older, which IRNet never reads): asked for now, while the
+        // user turns sharing on. Sharing goes on without it.
+        if (host?.ownHotspot == true) _access = await host!.hotspotAccess(request: true);
+        // None yet, or one on a port an outgoing connection may hold.
+        if (s.entry == null || s.entry!.port >= ShareNet.outgoingPorts) {
           s = s.copyWith(entry: await _newEntry());
-          // The VPN running now has no entry yet.
+          // The VPN running now doesn't have it.
           needsReconnect = vpnConnected();
         }
-        if (_status.running == false && !await _udpFree(s.port)) {
+        if (_status.running == false && (s.port >= ShareNet.outgoingPorts || !await _udpFree(s.port))) {
           final port = await _freeUdpPort(avoid: {s.port});
           if (port != null) s = s.copyWith(port: port);
         }
@@ -254,7 +286,12 @@ class ShareController extends ChangeNotifier {
 
   static Future<ShareEntry> _newEntry() async {
     final random = Random.secure();
-    final port = await LocalPorts.pick(20000 + random.nextInt(30000));
+    // Kept for good: the VPN listens on it each time it starts, so a port an
+    // outgoing connection may hold would keep the VPN from coming up.
+    var port = _randomPort(random);
+    for (var i = 0; i < 20 && !await LocalPorts.isFree(port); i++) {
+      port = _randomPort(random);
+    }
     final pass = List.generate(24, (_) => random.nextInt(16).toRadixString(16)).join();
     return (port: port, user: 'share', pass: pass);
   }
@@ -309,14 +346,60 @@ class ShareController extends ChangeNotifier {
       hostName: _hostName,
       port: s.port,
       title: 'Sharing your VPN',
+      hotspot: h.ownHotspot,
       textOn: n == 0 ? 'Add a device in IRNet to share with it' : '$who can use IRNet\'s VPN through this $self',
       textOff: n == 0
           ? 'Add a device in IRNet to share with it'
           : s.route == ShareRoute.irnet
-              ? 'IRNet\'s VPN is off, so ${n == 1 ? 'your device is' : 'your $n devices are'} offline'
-              : 'IRNet\'s VPN is off, so ${n == 1 ? 'your device uses' : 'your $n devices use'} this $self\'s '
-                  'normal internet',
+              // The user's words for the two choices (lib/ui/vpn_lan_share.dart).
+              ? 'IRNet\'s VPN is off, so ${n == 1 ? 'the other device is' : 'other devices are'} cut off from the '
+                  'internet'
+              : 'IRNet\'s VPN is off, so ${n == 1 ? 'the other device is' : 'other devices are'} online as a '
+                  'regular hotspot',
     ));
+  }
+
+  // ───────────────────────────── IRNet's own hotspot ─────────────────────────────
+
+  /// The reasons a retry may fix: the user since allowed it, turned the
+  /// location switch on, or the hotspot was turned off outside IRNet.
+  static const _retryable = {'permission', 'location', 'stopped'};
+
+  /// The Add a device window is open: IRNet's hotspot should be on. Starts
+  /// it again when it stopped, or couldn't start before for a reason since
+  /// fixed. [force] (the window just opened) also retries Android's
+  /// refusals, which pass (the phone's own hotspot was on, say).
+  Future<void> ensureHotspot({bool force = false}) async {
+    final h = host;
+    if (h == null || !h.ownHotspot || !enabled || _busy || !_status.running) return;
+    final hs = _status.hotspot;
+    if (hs.on || hs.starting || hs.reason == 'unsupported' || hs.reason == 'disallowed') return;
+    if (!force && hs.state != 'off' && !_retryable.contains(hs.reason)) return;
+    final access = await h.hotspotAccess();
+    if (access != null) _access = access;
+    if (access != null && !access.ready) {
+      notifyListeners();
+      return;
+    }
+    await _applyReporting();
+  }
+
+  /// "Allow" for IRNet's hotspot: asks for the permission, or opens IRNet's
+  /// settings page once Android won't ask again; then starts it.
+  Future<void> allowHotspot() async {
+    final h = host;
+    if (h == null || !h.ownHotspot) return;
+    if (_access?.permission == 'blocked') {
+      await h.openAppSettings();
+      return;
+    }
+    _access = await h.hotspotAccess(request: true);
+    notifyListeners();
+    if (_access?.ready == true) await _applyReporting();
+  }
+
+  Future<void> openLocationSettings() async {
+    await host?.openLocationSettings();
   }
 
   // ───────────────────────────── devices ─────────────────────────────
@@ -380,6 +463,7 @@ class ShareController extends ChangeNotifier {
       hostName: _hostName,
       addresses: [for (final a in addresses) a.address],
       port: server.boundPort,
+      wifi: _status.hotspot.on ? _status.hotspot.wifi : null,
     );
   }
 
@@ -441,13 +525,16 @@ class ShareController extends ChangeNotifier {
   /// This device's local addresses, its hotspot's first.
   Future<List<ShareAddress>> addresses() async {
     final out = <ShareAddress>[];
+    // IRNet's own hotspot, wherever it runs (wlan0 on some phones).
+    final own = _status.hotspot.on ? _status.hotspot.iface : null;
     try {
       for (final i in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
         for (final a in i.addresses) {
           if (!isPrivateIPv4(a.address)) continue;
           final name = i.name;
           final lower = name.toLowerCase();
-          final hotspot = RegExp(r'^(ap\d|swlan|softap|wlan1|rndis|ncm|bt-pan|bridge1\d\d)').hasMatch(lower) ||
+          final hotspot = name == own ||
+              RegExp(r'^(ap\d|swlan|softap|wlan1|rndis|ncm|bt-pan|bridge1\d\d)').hasMatch(lower) ||
               lower.startsWith('local area connection*');
           final wifi = !hotspot && RegExp(r'^(wlan|wl|wi-?fi|en0$)').hasMatch(lower);
           if (lower.startsWith('tun') || lower.startsWith('utun') || lower.startsWith('wg')) continue;
@@ -498,12 +585,69 @@ class ShareController extends ChangeNotifier {
   /// Pairs with the device showing [code] (looked for on this hotspot or
   /// Wi-Fi, or at [address]) and returns the config to import. With an
   /// [invite] (its QR code) the code is the invite's, and it's tried at the
-  /// addresses the invite carries first. Throws [PairingException] with a
-  /// message for the user.
-  Future<String> pair(String code, {String? address, ShareInvite? invite}) async {
+  /// addresses the invite carries first; when the invite carries the
+  /// hotspot the sharing device turned on, Android joins it first
+  /// ([onStep] follows along). Throws [PairingException] with a message for
+  /// the user.
+  Future<String> pair(
+    String code, {
+    String? address,
+    ShareInvite? invite,
+    void Function(ShareJoinStep step)? onStep,
+  }) async {
     if (invite != null) code = invite.code;
     if (!ShareNet.isCode(code)) throw const PairingException('The code is 6 digits.');
     await load();
+    final typed = address != null && address.trim().isNotEmpty;
+    final wifi = typed ? null : invite?.wifi;
+    final h = host;
+    // The sharing device's own hotspot: joined, and IRNet bound to it, as
+    // it has no internet and Android wouldn't send anything there itself.
+    WifiJoin? joined;
+    if (wifi != null && h != null && h.canJoinWifi) {
+      onStep?.call(ShareJoinStep.joiningWifi);
+      final join = await h.joinWifi(wifi, targets: invite!.addresses);
+      if (!join.joined) throw PairingException(_joinFailure(wifi, join.reason));
+      joined = join;
+    }
+    onStep?.call(ShareJoinStep.pairing);
+    _handover = false;
+    try {
+      final link = await _pair(code, address: typed ? address : null, invite: invite, joined: joined);
+      if (joined != null) _handover = true;
+      return link;
+    } on PairingException catch (e) {
+      // From a QR code with a hotspot this device can't join by itself
+      // (a computer): it has to be joined by hand.
+      if (wifi != null && joined == null && e.unreachable) {
+        throw PairingException('Join the sharing device\'s Wi-Fi \u201c${wifi.ssid}\u201d on this device first'
+            '${wifi.pass.isEmpty ? '' : ' (password: ${wifi.pass})'}, then scan again.');
+      }
+      rethrow;
+    } finally {
+      if (joined != null) await (_handover ? h!.handOverWifi() : h!.releaseWifi());
+    }
+  }
+
+  static String _joinFailure(ShareWifi wifi, String? reason) => switch (reason) {
+        'wifi_off' => 'Turn Wi-Fi on, then scan again: IRNet joins the sharing device\'s hotspot over it.',
+        'unavailable' => 'Couldn\'t join the sharing device\'s hotspot \u201c${wifi.ssid}\u201d. Keep the phones close, '
+            'scan again, and tap Connect if Android asks.',
+        _ => 'Couldn\'t join the sharing device\'s hotspot \u201c${wifi.ssid}\u201d. Join it in Wi-Fi settings'
+            '${wifi.pass.isEmpty ? '' : ' (password: ${wifi.pass})'}, then scan again.',
+      };
+
+  /// Paired over the sharing device's hotspot: the VPN to it has come up
+  /// ([connected]) or failed. On Android 9 and older, where the phone stayed
+  /// on the hotspot for the VPN, IRNet lets it go now: the VPN holds it, or
+  /// nothing needs it.
+  Future<void> finishJoin({required bool connected}) async {
+    if (!_handover) return;
+    _handover = false;
+    await host?.releaseWifi(forget: !connected);
+  }
+
+  Future<String> _pair(String code, {String? address, ShareInvite? invite, WifiJoin? joined}) async {
     // This device joins with its own sharing key, so pairing again with the
     // same device keeps its one entry (and address) there instead of adding
     // another.
@@ -511,7 +655,8 @@ class ShareController extends ChangeNotifier {
     await _save();
     final keys = (privateKey: mine.privateKey, publicKey: mine.publicKey);
     final name = await (host?.deviceName() ?? Future.value('IRNet device'));
-    final gateway = await _gateway();
+    // On the sharing device's hotspot it's the router.
+    final gateway = joined != null ? InternetAddress.tryParse(joined.gateway ?? '') : await _gateway();
     // The router first: on its hotspot the sharing device is the router.
     void routerFirst(List<InternetAddress> list) =>
         list.sort((a, b) => (b == gateway ? 1 : 0).compareTo(a == gateway ? 1 : 0));
@@ -534,6 +679,12 @@ class ShareController extends ChangeNotifier {
     } else if (fromInvite) {
       targets = invite.addresses.map(InternetAddress.tryParse).whereType<InternetAddress>().toList();
       routerFirst(targets);
+      if (joined != null) {
+        // On the joined hotspot, only its addresses can answer.
+        targets.sort((a, b) =>
+            (joined.reaches(b.address) ? 1 : 0).compareTo(joined.reaches(a.address) ? 1 : 0));
+        if (gateway != null && !targets.contains(gateway)) targets.insert(0, gateway);
+      }
     } else {
       targets = await showingACode();
     }
@@ -561,6 +712,8 @@ class ShareController extends ChangeNotifier {
             endpointHost: target.address,
             port: grant.port,
             hotspot: gateway != null && target == gateway,
+            // Paired over its own hotspot: the VPN joins it too.
+            wifi: joined != null ? invite?.wifi : null,
           );
         } on PairingException catch (e) {
           last = e;
@@ -587,6 +740,9 @@ class ShareController extends ChangeNotifier {
   Future<V2rayProfile> resolve(V2rayProfile p) async {
     final share = p.share;
     if (share == null) return p;
+    // Over the sharing device's own hotspot the VPN joins it and finds the
+    // device there itself; nothing here can reach that hotspot.
+    if (share.wifi != null && host?.canJoinWifi == true) return p;
     final gateway = await _gateway();
     final seen = await _store.loadShareSeen();
     final targets = <InternetAddress>{

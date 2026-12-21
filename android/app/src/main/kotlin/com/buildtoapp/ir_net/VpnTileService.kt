@@ -61,6 +61,7 @@ class VpnTileService : TileService() {
          * time before any report (IRNet just started, VPN already on).
          */
         fun vpnRunning(context: Context): Boolean {
+            if (IpMonitor.isVpnJoining) return false
             IpMonitor.vpnStatus?.let { return it }
             val am = context.getSystemService(ActivityManager::class.java) ?: return false
             val names = setOf(V2rayVPNService::class.java.name, V2rayProxyOnlyService::class.java.name)
@@ -90,7 +91,7 @@ class VpnTileService : TileService() {
         // A tap right after "Exit IRNet" turns the VPN on: the exit must not
         // finish afterwards and kill it.
         AppExit.cancel()
-        if (vpnRunning(this) && SystemClock.elapsedRealtime() >= disconnectingUntil) {
+        if ((vpnRunning(this) || IpMonitor.isVpnJoining) && SystemClock.elapsedRealtime() >= disconnectingUntil) {
             // Show it off right away; the VPN's report confirms it.
             connectingUntil = 0
             disconnectingUntil = SystemClock.elapsedRealtime() + DISCONNECT_TIMEOUT_MS
@@ -133,8 +134,8 @@ class VpnTileService : TileService() {
         val now = SystemClock.elapsedRealtime()
         val running = vpnRunning(this)
         // A tap shows its outcome at once; the VPN's report then confirms it.
-        val disconnecting = running && now < disconnectingUntil
-        val connecting = !running && now < connectingUntil
+        val disconnecting = (running || IpMonitor.isVpnJoining) && now < disconnectingUntil
+        val connecting = !running && !disconnecting && (IpMonitor.isVpnJoining || now < connectingUntil)
         val on = running && !disconnecting
         tile.label = "IRNet VPN"
         tile.state = if (on || connecting) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE

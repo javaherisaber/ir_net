@@ -15,13 +15,17 @@ class FakeEngine implements VpnEngine {
   final connects = <FakeConnect>[];
   VpnMode defaultModeValue = VpnMode.proxy;
   int disconnects = 0;
+  int cancels = 0;
   Object? failWith;
+
+  /// Holds [connect] back until it completes, as a hotspot to join or a
+  /// change to go through would. [cancelConnect] ends the wait of the one
+  /// in progress (it fails), and lets go of the hold.
+  Completer<void>? hold;
+  Completer<void>? _held;
 
   /// Every [connect] call, failed ones included.
   int attempts = 0;
-
-  /// Holds [connect] back until it completes.
-  Completer<void>? hold;
 
   /// Where the share entry ends up (EngineSession.sharePort).
   int? sharePort;
@@ -58,7 +62,18 @@ class FakeEngine implements VpnEngine {
   @override
   Future<EngineSession> connect(List<V2rayProfile> profiles, ConnectOptions options) async {
     attempts++;
-    await hold?.future;
+    final waiting = hold;
+    if (waiting != null) {
+      final held = _held = Completer<void>();
+      unawaited(waiting.future.then((_) {
+        if (!held.isCompleted) held.complete();
+      }));
+      try {
+        await held.future;
+      } finally {
+        if (identical(_held, held)) _held = null;
+      }
+    }
     if (failWith != null) throw failWith!;
     connects.add(FakeConnect(profiles, options));
     return EngineSession(
@@ -69,6 +84,16 @@ class FakeEngine implements VpnEngine {
   Future<bool> probe() async {
     probes++;
     return probeResult();
+  }
+
+  @override
+  void cancelConnect() {
+    cancels++;
+    final waiting = _held;
+    if (waiting != null && !waiting.isCompleted) {
+      hold = null;
+      waiting.completeError(const VpnCancelled());
+    }
   }
 
   @override

@@ -13,6 +13,7 @@ import 'mac_tunnel_helper.dart';
 import 'models.dart';
 import 'physical_interface.dart';
 import 'routing_rules.dart';
+import 'share/share_config.dart' show ShareConfig;
 import 'share/share_models.dart' show ShareEntry;
 import 'share_link.dart';
 import 'system_proxy.dart';
@@ -22,8 +23,11 @@ import 'xray_config.dart';
 import 'xray_runner.dart';
 
 class VpnException implements Exception {
-  const VpnException(this.message);
+  const VpnException(this.message, {this.lasting = false});
   final String message;
+
+  /// A reconnect can't fix it (see [EngineStopped.lasting]).
+  final bool lasting;
 
   @override
   String toString() => message;
@@ -40,6 +44,12 @@ class VpnRevoked extends VpnException {
   const VpnRevoked(super.message);
 }
 
+/// [VpnEngine.cancelConnect] ended the connect: Disconnect or another
+/// Connect came while it waited. The VPN is off.
+class VpnCancelled extends VpnException {
+  const VpnCancelled() : super('The connect was cancelled');
+}
+
 /// Something the engine reports on its own.
 sealed class EngineEvent {
   const EngineEvent();
@@ -48,17 +58,27 @@ sealed class EngineEvent {
 /// The connection ended without IRNet asking (the core crashed or was
 /// killed), or Android revoked it.
 class EngineStopped extends EngineEvent {
-  const EngineStopped([this.error]) : revoked = false;
+  const EngineStopped([this.error])
+      : revoked = false,
+        lasting = false;
 
   /// Android took the VPN away: another VPN app started, or the user turned
   /// it off in the system settings. Their choice, so IRNet doesn't take it
   /// back.
   const EngineStopped.revoked()
       : error = null,
-        revoked = true;
+        revoked = true,
+        lasting = false;
+
+  /// Stopped for a reason a reconnect can't fix ([error] says what): a
+  /// shared VPN's hotspot is gone, and comes back with a new password.
+  const EngineStopped.lasting(String this.error)
+      : revoked = false,
+        lasting = true;
 
   final String? error;
   final bool revoked;
+  final bool lasting;
 }
 
 class EngineTraffic extends EngineEvent {
@@ -169,6 +189,10 @@ abstract class VpnEngine {
   /// throws [VpnChangeFailed]. Any other [VpnException] leaves it off.
   Future<EngineSession> connect(List<V2rayProfile> profiles, ConnectOptions options);
 
+  /// Ends a [connect] that still waits for the VPN to come up (Android): it
+  /// throws [VpnCancelled] at once. Nothing otherwise.
+  void cancelConnect();
+
   Future<void> disconnect();
 
   /// The user may switch to one of [profiles]: looks their servers' addresses
@@ -212,6 +236,9 @@ class UnsupportedVpnEngine implements VpnEngine {
   @override
   Future<EngineSession> connect(List<V2rayProfile> profiles, ConnectOptions options) =>
       Future.error(VpnException(unsupportedReason));
+
+  @override
+  void cancelConnect() {}
 
   @override
   Future<void> disconnect() async {}
@@ -820,6 +847,9 @@ class DesktopVpnEngine implements VpnEngine {
   }
 
   @override
+  void cancelConnect() {}
+
+  @override
   Future<void> disconnect() async {
     _stopping = true;
     final live = _live;
@@ -966,7 +996,9 @@ class AndroidVpnEngine implements VpnEngine {
         ),
         revoked: e['revoked'] == true,
         session: e['session'] as String?,
-        refused: e['refused'] as String?);
+        refused: e['refused'] as String?,
+        joining: e['joining'] == true,
+        stopError: e['stopError'] is String && (e['stopError'] as String).isNotEmpty ? e['stopError'] as String : null);
   }
 
   Future<FlutterV2ray> _ensurePlugin() async {
@@ -987,9 +1019,14 @@ class AndroidVpnEngine implements VpnEngine {
 
   /// [revoked]: the plugin's onRevoke stopped the VPN (VpnStatusStream.kt).
   /// [session] is the start the report is about, and [refused] the one the
-  /// running VPN couldn't change to.
-  void _onStatus(V2RayStatus status, {bool revoked = false, String? session, String? refused}) {
+  /// running VPN couldn't change to. [joining]: it runs, but isn't on the
+  /// hotspot a shared VPN comes over yet, so nothing gets through.
+  /// [stopError]: it stopped for good, and why (that hotspot is gone:
+  /// flutter_v2ray patch 6).
+  void _onStatus(V2RayStatus status,
+      {bool revoked = false, String? session, String? refused, bool joining = false, String? stopError}) {
     final connected = status.state == 'CONNECTED';
+    if (connected && joining) return; // still connecting
     final starting = _starting;
     if (connected) {
       _reports++;
@@ -1011,13 +1048,20 @@ class AndroidVpnEngine implements VpnEngine {
         downloaded: status.download,
       ));
     } else if (status.state == 'DISCONNECTED' && starting != null && starting.replace) {
-      // The VPN that was to change is gone.
+      // The VPN that was to change is gone. Also when a share's hotspot
+      // went away (stopError): that was the old config's, as a change never
+      // goes to one (see [_connect]), so the new one starts afresh.
       starting.end(revoked ? _StartResult.revoked : _StartResult.gone);
+    } else if (status.state == 'DISCONNECTED' && starting != null && stopError != null) {
+      // Gave up while connecting: the connect fails with why.
+      starting.end(_StartResult.failed, error: stopError);
     } else if (status.state == 'DISCONNECTED' && _running && starting == null) {
       _silence?.cancel();
       _running = false;
       unawaited(store.saveRecovery(null));
-      _events.add(revoked ? const EngineStopped.revoked() : const EngineStopped());
+      _events.add(revoked
+          ? const EngineStopped.revoked()
+          : (stopError != null ? EngineStopped.lasting(stopError) : const EngineStopped()));
     }
   }
 
@@ -1185,10 +1229,16 @@ class AndroidVpnEngine implements VpnEngine {
     if (tunnel && !await plugin.requestPermission()) {
       throw const VpnException('Android\'s VPN permission was not granted');
     }
+    // A share over the sharing device's hotspot, which the VPN has to join
+    // first (up to a minute, and Android may ask).
+    final shared = profile.share;
+    final hotspot = shared != null && shared.wifi != null;
     // Tunnel to Tunnel, the running VPN takes the new config over without
     // going down. Any other change involves Proxy mode, where Android has no
-    // VPN to keep up.
-    if (_running && !(tunnel && _tunnel)) await disconnect();
+    // VPN to keep up. A change to a share over a hotspot stops and starts
+    // too: it may not join in the time a change has, and the relay that
+    // joins was tried that way only.
+    if (_running && !(tunnel && _tunnel && !hotspot)) await disconnect();
 
     final socks = await LocalPorts.pick(10808);
     final http = await LocalPorts.pick(10809, avoid: {socks});
@@ -1240,14 +1290,22 @@ class AndroidVpnEngine implements VpnEngine {
     ];
     final routes = excluded.isEmpty ? null : XrayConfigBuilder.ipv4RoutesExcluding(excluded);
 
+    // A VPN shared over the sharing device's own hotspot: the VPN joins
+    // that hotspot and carries the share's WireGuard over it only.
+    if (shared != null && shared.wifi != null) {
+      ShareConfig.markHotspotRelay(config, hostId: shared.hostId, wifi: shared.wifi!);
+    }
+
     final httpProxy = 'irnet:$pass@127.0.0.1:$http';
     // The apps' UDP reaches Xray's SOCKS inbound through tun2socks; IRNet's
     // UDP probes go the same way (Tunnel mode only: in Proxy mode the apps'
     // UDP doesn't use the VPN at all).
     final udpProxy = tunnel ? '127.0.0.1:$socks' : null;
 
-    Future<_StartResult> start({required bool replace}) async {
-      final starting = _starting = _AndroidStart('${DateTime.now().microsecondsSinceEpoch}', replace: replace);
+    /// [starting] is [_starting] already, so that [cancelConnect] finds it
+    /// from the first moment.
+    Future<_StartResult> start(_AndroidStart starting) async {
+      final replace = starting.replace;
       final record = {
         'profileId': profile.id,
         'httpProxy': httpProxy,
@@ -1270,7 +1328,11 @@ class AndroidVpnEngine implements VpnEngine {
           replace: replace,
           notificationDisconnectButtonName: 'Disconnect',
         );
-        final result = await starting.result.timeout(replace ? replaceTimeout : const Duration(seconds: 20),
+        // Joining the sharing device's hotspot gets a minute (ShareWifiRelay
+        // gives up before this, and says why): Android may have to look for
+        // it or ask the user.
+        final result = await starting.result.timeout(
+            replace ? replaceTimeout : Duration(seconds: hotspot ? 70 : 20),
             onTimeout: () => _StartResult.timedOut);
         if (result == _StartResult.connected) {
           await store.saveRecovery(record);
@@ -1283,9 +1345,14 @@ class AndroidVpnEngine implements VpnEngine {
       }
     }
 
-    var result = _running ? await start(replace: true) : null;
+    var result = _running
+        ? await start(_starting = _AndroidStart('${DateTime.now().microsecondsSinceEpoch}', replace: true))
+        : null;
     switch (result) {
       case _StartResult.refused:
+      // Neither comes from a change (see [_onStatus] and [cancelConnect]).
+      case _StartResult.failed:
+      case _StartResult.cancelled:
         throw const VpnChangeFailed('The VPN core didn\'t start with it.');
       case _StartResult.revoked:
         _running = false;
@@ -1304,11 +1371,19 @@ class AndroidVpnEngine implements VpnEngine {
       case _StartResult.connected:
       case null:
     }
-    result ??= await start(replace: false);
+    String? error;
+    if (result == null) {
+      final starting = _starting = _AndroidStart('${DateTime.now().microsecondsSinceEpoch}', replace: false);
+      result = await start(starting);
+      error = starting.error;
+    }
     if (result != _StartResult.connected) {
       _silence?.cancel();
       await store.saveRecovery(null);
       await plugin.stopV2Ray();
+      // A shared VPN's hotspot can't be joined: a reconnect can't fix that.
+      if (result == _StartResult.failed && error != null) throw VpnException(error, lasting: true);
+      if (result == _StartResult.cancelled) throw const VpnCancelled();
       throw const VpnException('The VPN didn\'t come up. The server may be unreachable or the config wrong.');
     }
     _running = true;
@@ -1339,6 +1414,14 @@ class AndroidVpnEngine implements VpnEngine {
   }
 
   @override
+  void cancelConnect() {
+    // Not a change of the running VPN: that takes seconds, and ends with the
+    // VPN as it was or with the new config, never off.
+    final starting = _starting;
+    if (starting != null && !starting.replace) starting.end(_StartResult.cancelled);
+  }
+
+  @override
   Future<void> disconnect() async {
     _running = false;
     _silence?.cancel();
@@ -1357,7 +1440,19 @@ class AndroidVpnEngine implements VpnEngine {
   }
 }
 
-enum _StartResult { connected, refused, gone, revoked, timedOut }
+enum _StartResult {
+  connected,
+  refused,
+  gone,
+  revoked,
+  timedOut,
+
+  /// It stopped for good while starting, and says why ([_AndroidStart.error]).
+  failed,
+
+  /// [AndroidVpnEngine.cancelConnect].
+  cancelled,
+}
 
 /// A start (or a running VPN's change) AndroidVpnEngine waits for.
 class _AndroidStart {
@@ -1372,8 +1467,13 @@ class _AndroidStart {
   final _result = Completer<_StartResult>();
   Future<_StartResult> get result => _result.future;
 
-  void end(_StartResult result) {
-    if (!_result.isCompleted) _result.complete(result);
+  /// Why it [_StartResult.failed].
+  String? error;
+
+  void end(_StartResult result, {String? error}) {
+    if (_result.isCompleted) return;
+    this.error = error;
+    _result.complete(result);
   }
 }
 

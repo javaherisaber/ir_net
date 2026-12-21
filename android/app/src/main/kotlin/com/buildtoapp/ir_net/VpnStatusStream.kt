@@ -25,9 +25,8 @@ class VpnStatusStream(private val context: Context) : EventChannel.StreamHandler
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
                 try {
-                    val mode = intent.getStringExtra("SERVICE_MODE")
-                    // Late reports from the other mode's service during a switch.
-                    if (!V2rayConnectionCoordinator.acceptsStatusFrom(mode)) return
+                    // Late reports from the session before, during a switch.
+                    if (!V2rayConnectionCoordinator.acceptsStatus(intent)) return
                     @Suppress("DEPRECATION")
                     val state = intent.getSerializableExtra("STATE")?.toString() ?: return
                     events.success(
@@ -40,9 +39,13 @@ class VpnStatusStream(private val context: Context) : EventChannel.StreamHandler
                             "download" to intent.getLongExtra("DOWNLOAD_TRAFFIC", 0),
                             // Android took the VPN away (vendored plugin's onRevoke patch).
                             "revoked" to intent.getBooleanExtra("REVOKED", false),
-                            // Which start this is about, and the one a running VPN
-                            // turned down (its patch for changes without a gap).
-                            "session" to intent.getStringExtra("SESSION"),
+                            // Up, but still joining the hotspot a shared VPN comes over (patch 6).
+                            "joining" to intent.getBooleanExtra("JOINING", false),
+                            // Stopped for good, with why: a shared VPN's hotspot is gone (patch 6).
+                            "stopError" to intent.getStringExtra("STOP_ERROR"),
+                            // Which of IRNet's starts or changes this is about, and the one
+                            // a running VPN turned down (patch 8, changes without a gap).
+                            "session" to intent.getStringExtra("REQUEST"),
                             "refused" to intent.getStringExtra("REFUSED"),
                         )
                     )

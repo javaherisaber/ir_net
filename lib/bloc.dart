@@ -523,8 +523,8 @@ class AppBloc with AppSystemTray {
       // Any failure is an answer here, and none is a bug to report: refused
       // or reset sockets, a connection dropped mid-answer (package:http's
       // plain ClientException), and TLS failures package:http passes on
-      // as they are (a reset handshake, a filter's or captive portal's
-      // certificate).
+      // as they are (a handshake a VPN change or a filter cut off, a
+      // filter's or captive portal's certificate).
       _checkNetworkRefuseException(ex);
     } finally {
       _isPingingGoogle = false;

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../vpn_engine.dart' show DesktopVpnEngine;
 import '../xray_runner.dart';
+import 'share_models.dart';
 import 'share_pairing.dart';
 
 /// What the share core runs with: the core for while IRNet's VPN is on and
@@ -24,6 +25,7 @@ class ShareRunSpec {
     required this.textOn,
     required this.textOff,
     this.stopLabel = 'Stop sharing',
+    this.hotspot = false,
   });
 
   final String configOn;
@@ -37,6 +39,9 @@ class ShareRunSpec {
   final String textOff;
   final String stopLabel;
 
+  /// Android: keep IRNet's own hotspot on for the other devices.
+  final bool hotspot;
+
   Map<String, dynamic> toJson() => {
         'configOn': configOn,
         'configOff': configOff,
@@ -48,12 +53,148 @@ class ShareRunSpec {
         'textOn': textOn,
         'textOff': textOff,
         'stopLabel': stopLabel,
+        'hotspot': hotspot,
       };
+}
+
+/// IRNet's own hotspot on this (sharing) device, as the share service
+/// reports it (ShareHotspot.kt).
+@immutable
+class ShareHotspotStatus {
+  const ShareHotspotStatus({this.state = 'off', this.wifi, this.reason, this.iface});
+
+  /// "off", "starting", "on" or "failed".
+  final String state;
+
+  /// Its name and password, while on.
+  final ShareWifi? wifi;
+
+  /// Why it isn't on: "permission", "location" (Android 12 and older need
+  /// the location switch on), "wifi" (this phone is on Wi-Fi and can't run a
+  /// hotspot beside it), "busy" (the phone's own hotspot is on), "stopped"
+  /// (turned off outside IRNet), "unsupported", "no_channel", "disallowed"
+  /// or "error".
+  final String? reason;
+
+  /// Its network interface, while on: its address is the hotspot's even
+  /// where the name looks like Wi-Fi (wlan0 on phones that can't run a
+  /// hotspot beside Wi-Fi).
+  final String? iface;
+
+  bool get on => state == 'on' && wifi != null;
+  bool get starting => state == 'starting';
+
+  static ShareHotspotStatus fromMap(Object? m) {
+    if (m is! Map) return const ShareHotspotStatus();
+    final state = m['state'] is String ? m['state'] as String : 'off';
+    return ShareHotspotStatus(
+      state: state,
+      wifi: state == 'on' ? ShareWifi.from(m['ssid'] as String?, m['pass'] as String?, m['security'] as String?) : null,
+      reason: m['reason'] is String ? m['reason'] as String : null,
+      iface: state == 'on' && m['iface'] is String && (m['iface'] as String).isNotEmpty ? m['iface'] as String : null,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ShareHotspotStatus &&
+      other.state == state &&
+      other.wifi == wifi &&
+      other.reason == reason &&
+      other.iface == iface;
+
+  @override
+  int get hashCode => Object.hash(state, wifi, reason, iface);
+}
+
+/// Whether IRNet may turn its hotspot on (Android).
+@immutable
+class HotspotAccess {
+  const HotspotAccess({
+    required this.permission,
+    this.supported = true,
+    this.needsLocation = false,
+    this.locationOn = true,
+  });
+
+  /// "granted", "notDetermined", "denied", or "blocked" (denied for good:
+  /// only IRNet's settings page can allow it now).
+  final String permission;
+  final bool supported;
+
+  /// Android 12 and older start a hotspot only with the location switch on.
+  final bool needsLocation;
+  final bool locationOn;
+
+  bool get granted => permission == 'granted';
+  bool get ready => supported && granted && (!needsLocation || locationOn);
+
+  static HotspotAccess fromMap(Map<Object?, Object?> m) => HotspotAccess(
+        permission: m['permission'] is String ? m['permission'] as String : 'notDetermined',
+        supported: m['supported'] != false,
+        needsLocation: m['needsLocation'] == true,
+        locationOn: m['locationOn'] != false,
+      );
+}
+
+/// How joining another device's hotspot went (to pair over it).
+@immutable
+class WifiJoin {
+  const WifiJoin({required this.joined, this.reason, this.addresses = const [], this.gateway});
+  const WifiJoin.failed(String this.reason)
+      : joined = false,
+        addresses = const [],
+        gateway = null;
+
+  final bool joined;
+
+  /// Why not: "wifi_off", "unavailable" (not found, or the user said no),
+  /// "cancelled", "unsupported" or "error".
+  final String? reason;
+
+  /// This device's addresses there, as "192.168.43.5/24".
+  final List<String> addresses;
+
+  /// The hotspot's router: the sharing device.
+  final String? gateway;
+
+  /// Whether [ip] is on the joined hotspot's subnet.
+  bool reaches(String ip) {
+    final target = _ipv4(ip);
+    if (target == null) return false;
+    for (final a in addresses) {
+      final slash = a.indexOf('/');
+      final own = _ipv4(slash < 0 ? a : a.substring(0, slash));
+      final bits = slash < 0 ? 32 : int.tryParse(a.substring(slash + 1)) ?? 32;
+      if (own == null || bits < 1 || bits > 32) continue;
+      final mask = bits == 32 ? 0xffffffff : (0xffffffff << (32 - bits)) & 0xffffffff;
+      if ((own & mask) == (target & mask)) return true;
+    }
+    return false;
+  }
+
+  static int? _ipv4(String s) {
+    final parts = s.trim().split('.');
+    if (parts.length != 4) return null;
+    var v = 0;
+    for (final p in parts) {
+      final n = int.tryParse(p);
+      if (n == null || n < 0 || n > 255) return null;
+      v = (v << 8) | n;
+    }
+    return v;
+  }
 }
 
 @immutable
 class ShareHostStatus {
-  const ShareHostStatus({this.running = false, this.vpnOn = false, this.error, this.stoppedByUser = false});
+  const ShareHostStatus({
+    this.running = false,
+    this.vpnOn = false,
+    this.error,
+    this.stoppedByUser = false,
+    this.hotspot = const ShareHotspotStatus(),
+  });
 
   final bool running;
 
@@ -66,11 +207,15 @@ class ShareHostStatus {
   /// Android: sharing was stopped from its notification.
   final bool stoppedByUser;
 
+  /// Android: IRNet's own hotspot for the other devices.
+  final ShareHotspotStatus hotspot;
+
   static ShareHostStatus fromMap(Map<Object?, Object?> m) => ShareHostStatus(
         running: m['running'] == true,
         vpnOn: m['vpnOn'] == true,
         error: m['error'] is String && (m['error'] as String).isNotEmpty ? m['error'] as String : null,
         stoppedByUser: m['stoppedByUser'] == true,
+        hotspot: m['running'] == true ? ShareHotspotStatus.fromMap(m['hotspot']) : const ShareHotspotStatus(),
       );
 
   @override
@@ -79,10 +224,11 @@ class ShareHostStatus {
       other.running == running &&
       other.vpnOn == vpnOn &&
       other.error == error &&
-      other.stoppedByUser == stoppedByUser;
+      other.stoppedByUser == stoppedByUser &&
+      other.hotspot == hotspot;
 
   @override
-  int get hashCode => Object.hash(running, vpnOn, error, stoppedByUser);
+  int get hashCode => Object.hash(running, vpnOn, error, stoppedByUser, hotspot);
 }
 
 /// Runs the share core where this platform can: a foreground service of its
@@ -119,9 +265,35 @@ abstract class ShareHost {
   /// This device's name as other devices should see it.
   Future<String> deviceName();
 
-  /// Android: opens the hotspot settings (apps can't turn it on).
+  /// Android: opens the hotspot settings (apps can't turn the phone's own
+  /// hotspot on).
   bool get canOpenHotspotSettings => false;
   Future<bool> openHotspotSettings() async => false;
+
+  /// Android: IRNet turns a hotspot of its own on while sharing
+  /// ([ShareHostStatus.hotspot]), once it may ([hotspotAccess]).
+  bool get ownHotspot => false;
+
+  /// Whether IRNet may turn its hotspot on; [request] asks for the
+  /// permission when it hasn't got it.
+  Future<HotspotAccess?> hotspotAccess({bool request = false}) async => null;
+  Future<bool> openLocationSettings() async => false;
+  Future<bool> openAppSettings() async => false;
+
+  /// Android: joins another device's hotspot and binds IRNet to it, so
+  /// pairing reaches that device ([targets]: its addresses).
+  bool get canJoinWifi => false;
+  Future<WifiJoin> joinWifi(ShareWifi wifi, {List<String> targets = const []}) async =>
+      const WifiJoin.failed('unsupported');
+
+  /// The VPN joins the hotspot next: IRNet stops using it, and leaves it on
+  /// Android 10 and later (where the VPN has to be the only one asking for
+  /// it). Done once it has.
+  Future<void> handOverWifi() async {}
+
+  /// Leaves the joined hotspot. [forget] false keeps the network Android 9
+  /// and older saved for it, for the VPN that took over.
+  Future<void> releaseWifi({bool forget = true}) async {}
 
   /// Whether the host follows IRNet's VPN by itself (Android's share
   /// service listens to the VPN service); otherwise the app calls [run]
@@ -195,12 +367,75 @@ class AndroidShareHost extends ShareHost {
   bool get canOpenHotspotSettings => true;
 
   @override
-  Future<bool> openHotspotSettings() async {
+  Future<bool> openHotspotSettings() => _open('openHotspotSettings');
+
+  Future<bool> _open(String method) async {
     try {
-      return await _channel.invokeMethod<bool>('openHotspotSettings') ?? false;
+      return await _channel.invokeMethod<bool>(method) ?? false;
     } catch (_) {
       return false;
     }
+  }
+
+  @override
+  bool get ownHotspot => true;
+
+  @override
+  Future<HotspotAccess?> hotspotAccess({bool request = false}) async {
+    try {
+      final m = await _channel.invokeMapMethod<Object?, Object?>('hotspotAccess', {'request': request});
+      return m == null ? null : HotspotAccess.fromMap(m);
+    } catch (e) {
+      debugPrint('Share: hotspot access check failed: $e');
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> openLocationSettings() => _open('openLocationSettings');
+
+  @override
+  Future<bool> openAppSettings() => _open('openAppSettings');
+
+  @override
+  bool get canJoinWifi => true;
+
+  @override
+  Future<WifiJoin> joinWifi(ShareWifi wifi, {List<String> targets = const []}) async {
+    try {
+      final m = await _channel.invokeMapMethod<Object?, Object?>('joinWifi', {
+        'ssid': wifi.ssid,
+        'pass': wifi.pass,
+        'security': wifi.security,
+        'targets': targets,
+        'timeoutMs': 60000,
+      });
+      if (m == null || m['joined'] != true) {
+        return WifiJoin.failed(m?['reason'] is String ? m!['reason'] as String : 'error');
+      }
+      return WifiJoin(
+        joined: true,
+        addresses: [for (final a in (m['addresses'] as List? ?? const [])) '$a'],
+        gateway: m['gateway'] as String?,
+      );
+    } catch (e) {
+      debugPrint('Share: joining ${wifi.ssid} failed: $e');
+      return const WifiJoin.failed('error');
+    }
+  }
+
+  @override
+  Future<void> handOverWifi() async {
+    try {
+      await _channel.invokeMethod('handOverWifi');
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> releaseWifi({bool forget = true}) async {
+    try {
+      await _channel.invokeMethod('releaseWifi', {'forget': forget});
+    } catch (_) {}
   }
 }
 
