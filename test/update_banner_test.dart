@@ -157,10 +157,12 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('once the installer is open only the page link is left', (tester) async {
+    testWidgets('once the installer is open it can be opened again', (tester) async {
       await pump(tester, const UpdateInstallState(UpdateStage.done, message: 'Installer opened.'));
       expect(find.text('Installer opened.'), findsOneWidget);
       expect(find.text('Install update'), findsNothing);
+      await tester.tap(find.text('Open again'));
+      expect(installs, 1, reason: 'a closed installer can be started again');
       await tester.tap(find.text('Release page'));
       expect(opened, 1);
 

@@ -151,13 +151,15 @@ class UpdateBanner extends StatelessWidget {
       case UpdateStage.installing:
         return [Text(note ?? 'Starting the installer…', style: _note)];
       case UpdateStage.done:
-        return [
-          if (note != null) Text(note, style: _note),
-          const SizedBox(height: 4),
-          _link('Release page', onOpen ?? bloc.openUpdate),
-        ];
       case UpdateStage.idle:
       case UpdateStage.failed:
+        // Once open, the installer (or disk image) can be closed by mistake:
+        // "Open again" starts the downloaded file again without downloading.
+        final label = switch (install.stage) {
+          UpdateStage.failed => 'Try again',
+          UpdateStage.done => 'Open again',
+          _ => 'Install update',
+        };
         return [
           if (note != null) ...[Text(note, style: _note), const SizedBox(height: 6)],
           Wrap(
@@ -165,8 +167,7 @@ class UpdateBanner extends StatelessWidget {
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              _button(install.stage == UpdateStage.failed ? 'Try again' : 'Install update',
-                  onInstall ?? bloc.installUpdate),
+              _button(label, onInstall ?? bloc.installUpdate),
               _link('Release page', onOpen ?? bloc.openUpdate),
             ],
           ),

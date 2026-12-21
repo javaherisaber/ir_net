@@ -145,12 +145,14 @@ class UpdateChecker {
   /// Names have changed over the years (IRNet_windows_setup.exe,
   /// IRNet_windows_1.5.0.exe, IRNet_windows_setup_2.4.0.exe), so this
   /// matches the platform word and the file type, not an exact name. A
-  /// name that names a CPU must name this one; one that names none is taken
-  /// to be x64 for Windows and Linux (Windows on Arm runs x64 installers)
-  /// and to be universal for macOS and Android.
+  /// name that names a CPU must name this one (or x64 on Windows on Arm,
+  /// which runs x64 installers); one that names none is taken to be x64
+  /// for Windows and Linux and to be universal for macOS and Android. A
+  /// file built for exactly this CPU wins over one that isn't.
   static UpdateAsset? assetFor(List<UpdateAsset> assets, {required String os, required String arch}) {
     final types = switch (os) {
-      'windows' => ['.exe', '.msi'],
+      // Only the Inno setup: launchUpdate runs it with Inno's switches.
+      'windows' => ['.exe'],
       'macos' => ['.dmg', '.zip'],
       'linux' => ['.deb'],
       'android' => ['.apk'],
@@ -168,12 +170,13 @@ class UpdateChecker {
       final named = {for (final w in words) if (_cpuWords[w] case final c?) c};
       if (named.length > 1) continue;
       if (named.isNotEmpty) {
-        if (named.single != cpu) continue;
+        // Windows on Arm runs the x64 installer (the setup allows x64compatible).
+        if (named.single != cpu && !(os == 'windows' && cpu == 'arm64' && named.single == 'x64')) continue;
       } else if ((os == 'windows' || os == 'linux') && cpu != 'x64' && !(os == 'windows' && cpu == 'arm64')) {
         continue;
       }
       // The preferred file type first, then one built for exactly this CPU.
-      final rank = type * 2 + (named.isEmpty ? 1 : 0);
+      final rank = type * 2 + (named.contains(cpu) ? 0 : 1);
       if (rank < bestRank) {
         best = asset;
         bestRank = rank;
@@ -204,7 +207,6 @@ class UpdateChecker {
   };
 
   static String _cpu(String arch) => _cpuWords[arch.toLowerCase()] ?? arch.toLowerCase();
-
 
   /// Whether [candidate] ("v1.10.0") is a later version than [current]
   /// ("1.9.2+13"): numeric parts compared in order; a release beats a

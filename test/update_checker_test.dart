@@ -135,6 +135,11 @@ void main() {
       expect(pick(['IRNet_windows_setup_2.4.0.exe'], 'windows', 'arm64'), 'IRNet_windows_setup_2.4.0.exe',
           reason: 'Windows on Arm runs the x64 installer');
       expect(pick(['IRNet_windows_x86_setup.exe'], 'windows', 'x64'), isNull);
+      expect(pick(['IRNet_windows_x64_setup.exe'], 'windows', 'arm64'), 'IRNet_windows_x64_setup.exe',
+          reason: 'an x64-named setup runs on Windows on Arm too');
+      expect(pick(['IRNet_windows_x64_setup.exe', 'IRNet_windows_arm64_setup.exe'], 'windows', 'arm64'),
+          'IRNet_windows_arm64_setup.exe');
+      expect(pick(['IRNet_windows_setup_2.5.0.msi'], 'windows'), isNull, reason: 'only the Inno setup runs');
     });
   });
 }
