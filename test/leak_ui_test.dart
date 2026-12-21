@@ -104,6 +104,23 @@ void main() {
       expect(find.text('HTTP 403 Forbidden'), findsOneWidget);
     });
 
+    testWidgets('a removed row takes its open details with it; no rows left shows the empty text', (tester) async {
+      LeakItem failed(String url) => LeakItem(url, status: LeakStatus.failed)..failure = LeakFailure.http(403, 'Forbidden');
+      await pump(tester, const Size(760, 500), compact: false,
+          list: [failed('https://a.example'), failed('https://b.example')]);
+      await tester.tap(find.text('Details').first);
+      await tester.pump();
+      expect(find.text('HTTP 403 Forbidden'), findsOneWidget);
+
+      await pump(tester, const Size(760, 500), compact: false, list: [failed('https://b.example')]);
+      expect(find.text('HTTP 403 Forbidden'), findsNothing);
+      expect(find.text('Details'), findsOneWidget);
+
+      await pump(tester, const Size(760, 500), compact: false, list: []);
+      expect(find.text('No sites monitored yet'), findsOneWidget);
+      expect(find.text('https://b.example'), findsNothing);
+    });
+
     List<ServiceStatus> services() {
       ProbeResult ok(ServiceProbe p, int ms) => ProbeResult(p, ServiceState.available, ms: ms);
       const gemini = KnownService.gemini, chatgpt = KnownService.chatgpt, google = KnownService.google;

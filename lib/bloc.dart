@@ -320,22 +320,40 @@ class AppBloc with AppSystemTray {
 
   void onDeleteLeakItemClick(LeakItem item) async {
     await AppSharedPreferences.removeFromLeakChecklist(item.url);
-    _updateLeakChecklist();
+    await _updateLeakChecklist();
+    // The tray's "Leaked" may have come from the site just removed.
+    final leaked = _leakChecklist.value.any((e) => e.status == LeakStatus.failed);
+    if (leaked != _foundALeakedSite) {
+      _foundALeakedSite = leaked;
+      _updateCountryTrayIcon();
+    }
   }
 
   void onAddLeakItemClick() async {
-    if (_leakInput == null || _leakInput?.trim().isEmpty == true) {
+    final input = _leakInput?.trim() ?? '';
+    if (input.isEmpty) {
       _showToast('No input entered!');
       return;
     }
-    if ((await AppSharedPreferences.leakChecklist).contains(_leakInput)) {
+    // ";" separates the stored sites: one entry would become several.
+    if (input.contains(';')) {
+      _showToast('Enter one site at a time.');
+      return;
+    }
+    if ((await AppSharedPreferences.leakChecklist).contains(input)) {
       _showToast('Repetitive input not allowed!');
       return;
     }
-    await AppSharedPreferences.addToLeakChecklist(_leakInput!);
-    _updateLeakChecklist();
+    await AppSharedPreferences.addToLeakChecklist(input);
+    await _updateLeakChecklist();
     _clearLeakInput.add(null);
     _leakInput = null;
+    // Checked now rather than at the next round.
+    if (!kIsWeb) {
+      for (final item in _leakChecklist.value) {
+        if (item.url == input && item.status == null) unawaited(_checkLeakedSite(item, _leakRound));
+      }
+    }
   }
 
   void onKerioLoginClick() async {
@@ -351,21 +369,41 @@ class AppBloc with AppSystemTray {
     await KerioUtils.login(client: kerioClient);
   }
 
+  /// Reads the sites back after one was added or removed. The others keep
+  /// their rows, with their last result and any check still running.
   Future<void> _updateLeakChecklist() async {
-    _leakChecklist.value = (await AppSharedPreferences.leakChecklist).map((e) => LeakItem(e)).toList();
+    final known = {for (final item in _leakChecklist.valueOrNull ?? const <LeakItem>[]) item.url: item};
+    _leakChecklist.value = (await AppSharedPreferences.leakChecklist).map((e) => known[e] ?? LeakItem(e)).toList();
   }
 
   void _verifyLeakedSites() async {
     if (kIsWeb) return; // The monitored-site checker needs native sockets.
     _checkServices();
+    final round = ++_leakRound;
     _foundALeakedSite = false;
     _updateCountryTrayIcon();
     final checklist = _leakChecklist.valueOrNull;
     if (checklist != null) {
       for (var item in checklist) {
-        _checkLeakedSite(item);
+        _checkLeakedSite(item, round);
       }
     }
+  }
+
+  /// Numbers the rounds of site checks, so a slow check from an older round
+  /// can't flag a leak after a newer round has started over.
+  int _leakRound = 0;
+
+  /// When the network, the VPN or the proxy last changed.
+  DateTime? _routeChangedAt;
+
+  /// How long after a switch a failed site is checked once more before it
+  /// counts: connections that were open across the switch fail for a moment.
+  static const leakRetryWindow = Duration(seconds: 30);
+
+  bool get _justSwitched {
+    final at = _routeChangedAt;
+    return at != null && DateTime.now().difference(at) < leakRetryWindow;
   }
 
   http.Client get _client {
@@ -382,12 +420,21 @@ class AppBloc with AppSystemTray {
     return IOClient(httpClient);
   }
 
-  final _leakChecker = LeakChecker();
+  /// Checks the monitored sites; tests swap in a fake.
+  @visibleForTesting
+  LeakChecker leakChecker = LeakChecker();
 
-  Future<void> _checkLeakedSite(LeakItem item) async {
+  Future<void> _checkLeakedSite(LeakItem item, int round) async {
     item.status = LeakStatus.loading;
     _replaceLeakItemInChecklist(item);
-    final result = await _leakChecker.check(item.url, proxy: _effectiveProxy);
+    // Right after a switch, a failure gets one more try (with the proxy as
+    // it is by then) before the site shows as unreachable.
+    // It is asked once the first try has failed, so a switch made meanwhile counts.
+    final result = await leakChecker.check(item.url,
+        proxy: _effectiveProxy, retry: () => _justSwitched, retryProxy: () => _effectiveProxy);
+    if (round != _leakRound) return; // a newer round checks it again
+    // Removed meanwhile: its result must not flag a leak.
+    if (!_leakChecklist.value.any((e) => identical(e, item))) return;
     item.status = result.ok ? LeakStatus.passed : LeakStatus.failed;
     item.ms = result.ms;
     item.failure = result.failure;
@@ -569,6 +616,7 @@ class AppBloc with AppSystemTray {
   /// The network, the VPN or the proxy changed: the address and location on
   /// screen are the old route's, and so are the answers still on their way.
   void _onRouteChanged() {
+    _routeChangedAt = DateTime.now();
     _ipLookupSettled = _ipLookupsStarted;
     _ipLookupFailures = 0;
     _forgetIpLookup();

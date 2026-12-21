@@ -213,7 +213,9 @@ class LeakList extends StatelessWidget {
             for (final item in items)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
-                child: _LeakRow(item: item, compact: compact),
+                // Keyed by URL so a removed row's state (its open Details) doesn't
+                // pass to the row that takes its place.
+                child: _LeakRow(key: ValueKey(item.url), item: item, compact: compact),
               ),
           ],
         );
@@ -223,7 +225,7 @@ class LeakList extends StatelessWidget {
 }
 
 class _LeakRow extends StatefulWidget {
-  const _LeakRow({required this.item, required this.compact});
+  const _LeakRow({super.key, required this.item, required this.compact});
   final LeakItem item;
   final bool compact;
 
