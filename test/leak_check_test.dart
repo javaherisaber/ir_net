@@ -19,6 +19,32 @@ void main() {
       expect(LeakFailure.from(const HandshakeException('CERTIFICATE_VERIFY_FAILED')).kind, LeakFailureKind.tls);
       expect(LeakFailure.from(const SocketException('x', osError: OSError('', 10054))).kind, LeakFailureKind.reset,
           reason: 'Windows codes too');
+      expect(
+          LeakFailure.from(
+                  const SocketException('x', osError: OSError('The remote computer refused the network connection', 1225)))
+              .kind,
+          LeakFailureKind.refused,
+          reason: 'Windows reports a refused connect this way');
+      expect(
+          LeakFailure.from(const SocketException('x',
+                  osError: OSError('No connection could be made because the target machine actively refused it', 10061)))
+              .kind,
+          LeakFailureKind.refused);
+      expect(
+          LeakFailure.from(const SocketException('x', osError: OSError('The network location cannot be reached', 1231)))
+              .kind,
+          LeakFailureKind.network);
+      expect(
+          LeakFailure.from(
+                  const SocketException('x', osError: OSError('The remote system is not reachable by the transport', 1232)))
+              .kind,
+          LeakFailureKind.network);
+      expect(
+          LeakFailure.from(const SocketException('x', osError: OSError('The semaphore timeout period has expired', 121)))
+              .kind,
+          LeakFailureKind.timeout);
+      expect(LeakFailure.from(const SocketException('No such host is known', osError: OSError('', 11001))).kind,
+          LeakFailureKind.dns);
     });
 
     test('HTTP answers say whether the site blocks you or is just broken', () {

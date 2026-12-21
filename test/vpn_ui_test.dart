@@ -16,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ir_net/main.dart';
 import 'package:ir_net/ui/theme.dart';
 import 'package:ir_net/ui/vpn_widgets.dart';
+import 'package:ir_net/v2ray/app_list.dart';
 import 'package:ir_net/v2ray/share_link.dart';
 import 'package:ir_net/v2ray/vpn_engine.dart';
 import 'package:ir_net/v2ray_bloc.dart';
@@ -146,6 +147,10 @@ void main() {
     TestWidgetsFlutterBinding.ensureInitialized();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('flutter/system_tray/app_window'), (call) async => null);
+    // The apps card lists running processes with tasklist or ps, a real process
+    // that never finishes under the test's fake clock and leaves a timer behind.
+    // A fixed list keeps the screens the same on every OS.
+    AppLister.debugList = () async => const [AppChoice('Telegram', 'Telegram')];
   });
 
   Future<void> setUpVpn(WidgetTester tester, {bool seeded = true}) async {

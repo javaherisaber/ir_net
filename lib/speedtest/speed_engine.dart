@@ -615,6 +615,10 @@ class _ClientPingLine implements _PingLine {
 
   @override
   Future<double> ping() async {
+    // HttpClient hands the last request's connection back to its pool a
+    // moment after the body ends. Asked again at once, it would open a new
+    // connection, and this sample would time its TCP and TLS setup.
+    await Future<void>.delayed(Duration.zero);
     final watch = Stopwatch()..start();
     await engine._get(client, server.pingUri(engine._nonce()), timeout: timeout);
     return watch.elapsedMicroseconds / 1000;

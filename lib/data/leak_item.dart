@@ -68,16 +68,20 @@ class LeakFailure {
             'The connection was reset before the site answered, which is typical of a filter in the path.',
             detail);
       }
-      if (const {61, 111, 10061}.contains(code) || has('connection refused')) {
+      // Windows reports a refused connect as 1225 (ERROR_CONNECTION_REFUSED), with the words "refused the
+      // network connection", more often than as 10061.
+      if (const {61, 111, 1225, 10061}.contains(code) || has('connection refused') || has('actively refused') ||
+          has('refused the network connection')) {
         return LeakFailure(LeakFailureKind.refused, 'Connection refused',
             'The server (or a proxy on the way) refused the connection.', detail);
       }
-      if (const {50, 51, 65, 101, 113, 10050, 10051, 10065}.contains(code) ||
+      if (const {50, 51, 65, 101, 113, 1231, 1232, 10050, 10051, 10065}.contains(code) ||
           has('network is unreachable') || has('no route to host') || has('host is unreachable')) {
         return LeakFailure(LeakFailureKind.network, 'No route to the site',
             'The network couldn\'t reach it. Check the internet connection.', detail);
       }
-      if (const {60, 110, 10060}.contains(code) || has('timed out')) {
+      // Windows reports a connect that got no answer as 121 (ERROR_SEM_TIMEOUT) as well as 10060.
+      if (const {60, 110, 121, 10060}.contains(code) || has('timed out') || has('semaphore timeout')) {
         return LeakFailure(LeakFailureKind.timeout, 'Timed out',
             'The connection attempt got no answer. The site may be filtered, or the connection is too slow.',
             detail);

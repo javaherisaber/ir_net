@@ -19,7 +19,14 @@ class AppLister {
 
   static const _channel = MethodChannel('ir_net/xray');
 
+  /// Replaces [list] in widget tests, which run in a fake clock where a real
+  /// process (tasklist on Windows, ps on Linux) never finishes.
+  @visibleForTesting
+  static Future<List<AppChoice>> Function()? debugList;
+
   static Future<List<AppChoice>> list() async {
+    final debug = debugList;
+    if (debug != null) return debug();
     if (kIsWeb) return const [];
     try {
       if (Platform.isAndroid) return _android();

@@ -772,6 +772,8 @@ Available network connection services in the current set (*=enabled):
           return link;
         },
         probesFor: build,
+        // The default is longer on Windows, so fix it for every platform.
+        refreshEvery: const Duration(seconds: 30),
         clock: () => now,
       );
     });

@@ -10,6 +10,8 @@ import 'package:ir_net/v2ray/xray_config.dart';
 import 'package:ir_net/v2ray/xray_runner.dart';
 import 'package:path/path.dart' as p;
 
+import 'support/posix_shell.dart';
+
 /// Counts (), [] and {} outside quotes and comments in a PowerShell script,
 /// and checks every @' here-string is closed: a cheap structural check where
 /// PowerShell itself isn't available.
@@ -67,14 +69,14 @@ void main() {
     test('the installer gives a group-only copy of the core just the network capabilities', () async {
       final script = LinuxTunnelSetup.installScript(
           user: 'mehdi', group: 'mehdi', source: "/opt/IR Net/xray", version: 'xray=abc');
-      final r = await Process.run('/bin/sh', ['-n', '-c', script]);
+      final r = await Process.run(posixShell!, ['-n', '-c', script]);
       expect(r.exitCode, 0, reason: '${r.stderr}');
       expect(script, contains("install -o root -g 'mehdi' -m 750 '/opt/IR Net/xray' \"\$D/xray.new\""));
       expect(script, contains('setcap cap_net_admin,cap_net_raw,cap_net_bind_service+ep "\$D/xray.new"'));
       expect(script.indexOf('setcap'), lessThan(script.indexOf('mv -f')), reason: 'never a capable binary half-written');
       expect(script, contains('Identity=unix-user:mehdi'));
       expect(script, contains('ResultActive=yes'));
-    });
+    }, skip: skipWithoutPosixShell);
 
     test('the polkit rule allows exactly the DNS changes, for this user, in an active local session', () async {
       final script = LinuxTunnelSetup.installScript(user: 'mehdi', group: 'mehdi', source: '/x', version: 'v');

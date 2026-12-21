@@ -8,9 +8,18 @@ import 'package:ir_net/v2ray/share_link.dart';
 import 'package:ir_net/v2ray/xray_config.dart';
 import 'package:ir_net/v2ray/xray_runner.dart';
 
+import 'support/posix_shell.dart';
+
 // Runs the real helper script unprivileged against a test folder
 // (IRNET_HELPER_TEST_ROOT), with stand-ins for xray and networksetup, and
 // drives it through MacTunnelHelper the way IRNet does (minus sudo).
+// Elsewhere it runs under any POSIX sh (Git's on Windows), but starting the
+// core needs the config validator, which only macOS can run.
+
+/// Why tests that start the core are skipped, or false to run them.
+final Object _skipWithoutValidator = Platform.isMacOS
+    ? false
+    : 'the helper checks configs with JavaScript for Automation (osascript), which only macOS has';
 
 Future<void> _until(bool Function() done, {Duration timeout = const Duration(seconds: 15)}) async {
   final deadline = DateTime.now().add(timeout);
@@ -51,15 +60,20 @@ void main() {
         'case "\$1" in -getdnsservers) echo "There aren\'t any DNS Servers set on \$2.";; esac\n');
     File('${dir.path}/xray').writeAsStringSync('#!/bin/sh\necho "args: \$*"\necho "assets: \$XRAY_LOCATION_ASSET"\n'
         'echo "config: \$(cat "\$3")"\ntrap \'echo got TERM; exit 0\' TERM\nwhile :; do sleep 0.1; done\n');
-    for (final f in ['irnet-helper', 'networksetup', 'xray']) {
-      await Process.run('chmod', ['755', '${dir.path}/$f']);
+    // (Git's sh on Windows runs scripts by their #! line, without the bit.)
+    if (!Platform.isWindows) {
+      for (final f in ['irnet-helper', 'networksetup', 'xray']) {
+        await Process.run('chmod', ['755', '${dir.path}/$f']);
+      }
     }
     env = {'IRNET_HELPER_TEST_ROOT': root.path};
   });
 
   tearDown(() async {
-    await Process.run('/bin/sh', [helper, 'stop'], environment: env);
-    await Process.run('/bin/sh', [helper, 'stop', '--second'], environment: env);
+    if (posixShell != null) {
+      await Process.run(posixShell!, [helper, 'stop'], environment: env);
+      await Process.run(posixShell!, [helper, 'stop', '--second'], environment: env);
+    }
     await root.delete(recursive: true);
   });
 
@@ -68,9 +82,9 @@ void main() {
     List<String> unsudo(List<String> args) => [helper, ...args.sublist(2)];
     return MacTunnelHelper(
       run: (exe, args) => exe == '/usr/bin/sudo'
-          ? Process.run('/bin/sh', unsudo(args), environment: env)
+          ? Process.run(posixShell!, unsudo(args), environment: env)
           : Process.run(exe, args),
-      start: (exe, args) => Process.start('/bin/sh', unsudo(args), environment: env),
+      start: (exe, args) => Process.start(posixShell!, unsudo(args), environment: env),
       statePath: '${root.path}/state',
     );
   }
@@ -112,7 +126,7 @@ void main() {
       '-setdnsservers USB 10/100/1000 LAN Empty',
     ]);
     expect(File('$state/config.json').existsSync(), isFalse);
-  });
+  }, skip: _skipWithoutValidator);
 
   test('stops the core when IRNet goes away, and a new start replaces an old one', () async {
     final sleeper = await Process.start('sleep', ['30']);
@@ -133,7 +147,7 @@ void main() {
     // Starting again stopped the earlier core (allow a moment for it to be reaped).
     await _until(() => !Process.killPid(secondPid!, ProcessSignal.sigcont));
     await third.stop();
-  });
+  }, skip: _skipWithoutValidator);
 
   test('a new tunnel runs beside the one it replaces; DNS goes back once, after the last', () async {
     final h = tunnelHelper();
@@ -160,7 +174,7 @@ void main() {
     expect(restores(), isEmpty);
     await third.stop();
     expect(restores(), hasLength(1));
-  });
+  }, skip: _skipWithoutValidator);
 
   test('refuses configs IRNet would never send', () async {
     final base = jsonDecode(tunnelConfig()) as Map<String, dynamic>;
@@ -201,7 +215,7 @@ void main() {
     expect(await attempt((c) => c['log'] = {'access': '/etc/passwd'}), 'started',
         reason: 'log files are dropped, not refused');
     expect(File('${root.path}/state/config.json').readAsStringSync(), isNot(contains('/etc/passwd')));
-  });
+  }, skip: _skipWithoutValidator);
 
   test('accepts a WireGuard tunnel', () async {
     const priv = 'yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=';
@@ -216,24 +230,24 @@ void main() {
     await _until(() => instance.pid != null);
     expect(File('${root.path}/state/config.json').readAsStringSync(), contains('"protocol":"wireguard"'));
     await instance.stop();
-  });
+  }, skip: _skipWithoutValidator);
 
   test('passes on only the networksetup commands IRNet uses', () async {
     final h = tunnelHelper();
     expect(await h.networksetup(['-setairportpower', 'en0', 'off']), isTrue);
     expect(calls.readAsLinesSync(), ['-setairportpower en0 off']);
-    final r = await Process.run('/bin/sh', [helper, 'net', '-removenetworkservice', 'Wi-Fi'], environment: env);
+    final r = await Process.run(posixShell!, [helper, 'net', '-removenetworkservice', 'Wi-Fi'], environment: env);
     expect(r.exitCode, 2);
     expect('${r.stderr}', contains('not allowed'));
-    expect((await Process.run('/bin/sh', [helper, 'ping'], environment: env)).stdout, 'ok\n');
-  });
+    expect((await Process.run(posixShell!, [helper, 'ping'], environment: env)).stdout, 'ok\n');
+  }, skip: skipWithoutPosixShell);
 
   test('the installer is valid sh and checks the sudoers rule before installing it', () async {
     final script = MacTunnelHelper.installScript(
         user: 'mehdi', xrayPath: '/Applications/IRNet.app/Contents/MacOS/xray', version: 'helper=a xray=b');
-    final r = await Process.run('/bin/sh', ['-n', '-c', script]);
+    final r = await Process.run(posixShell!, ['-n', '-c', script]);
     expect(r.exitCode, 0, reason: '${r.stderr}');
     expect(script.indexOf('visudo -cf'), lessThan(script.indexOf('install -o root -g wheel -m 440')));
     expect(script, contains("'mehdi' 'mehdi' \"\$D/irnet-helper\""));
-  });
+  }, skip: skipWithoutPosixShell);
 }
