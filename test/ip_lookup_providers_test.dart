@@ -135,6 +135,19 @@ void main() {
       await expectLater(geoJsLookup(client, _ip, const Duration(seconds: 1)), throwsFormatException);
     });
 
+    test('geojs.io\'s "nil" and "Unknown" are left out, not shown', () async {
+      hosts['get.geojs.io'] = (_) => http.Response(
+          jsonEncode({..._geoJs, 'city': 'nil', 'region': 'Unknown', 'latitude': 'nil', 'organization_name': 'nil'}),
+          200);
+      final json = await geoJsLookup(client, _ip, const Duration(seconds: 1));
+      expect(json['countryCode'], 'DE');
+      expect(json.keys, isNot(contains('city')));
+      expect(json.keys, isNot(contains('regionName')));
+      expect(json.keys, isNot(contains('lat')));
+      expect(json.keys, isNot(contains('isp')));
+      expect(ConnectionInfo.fromJson(json).place, isEmpty);
+    });
+
     test('Iran is told by its code, however the name is spelled', () {
       final json = normalizedPlace(ip: '5.160.1.1', country: 'Iran, Islamic Republic of', countryCode: 'ir');
       expect(json['countryCode'], 'IR');

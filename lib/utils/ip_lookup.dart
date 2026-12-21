@@ -148,9 +148,10 @@ Map<String, dynamic> normalizedPlace({
   Object? lat,
   Object? lon,
 }) {
+  // geojs.io writes "nil" or "Unknown" for what it doesn't know.
   String? s(Object? v) {
     final t = v is String ? v.trim() : (v is num ? '$v' : null);
-    return t == null || t.isEmpty ? null : t;
+    return t == null || t.isEmpty || t == 'nil' || t == 'Unknown' ? null : t;
   }
 
   double? n(Object? v) => v is num ? v.toDouble() : (v is String ? double.tryParse(v.trim()) : null);
