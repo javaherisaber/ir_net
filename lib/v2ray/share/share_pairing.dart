@@ -463,12 +463,9 @@ class ShareFinder {
     List<InternetAddress> targets = const [],
     Duration wait = const Duration(milliseconds: 1200),
   }) async {
-    final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
-    socket.broadcastEnabled = true;
     final found = <String, FoundShare>{};
     final done = Completer<void>();
-    socket.listen((event) {
-      if (event != RawSocketEvent.read) return;
+    void onAnswer(RawDatagramSocket socket) {
       final d = socket.receive();
       if (d == null) return;
       try {
@@ -483,25 +480,46 @@ class ShareFinder {
         // A paired device needs only its own share.
         if (hostId != null && !done.isCompleted) done.complete();
       } catch (_) {}
-      // Sends to a network that's down fail here, not at send().
-    }, onError: (Object _) {});
+    }
+
     final message = utf8.encode(jsonEncode({'t': 'find', 'v': 1, if (hostId != null) 'id': hostId}));
     final destinations = <InternetAddress>{
       ...targets,
       InternetAddress('255.255.255.255'),
       ...await _subnetBroadcasts(),
     };
+    // One socket per destination: Dart closes a socket after any error on
+    // it, and a broadcast that can't go out (macOS without a route for it)
+    // reports one, which would also lose the answers to the other sends.
+    // Sends to a network that's down fail in listen, not at send().
+    final sockets = <RawDatagramSocket, InternetAddress>{};
+    for (final to in destinations) {
+      RawDatagramSocket? opened;
+      try {
+        final socket = opened = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+        socket.broadcastEnabled = true;
+        socket.listen((event) {
+          if (event == RawSocketEvent.read) onAnswer(socket);
+        }, onError: (Object _) {});
+        sockets[socket] = to;
+      } catch (_) {
+        opened?.close();
+      }
+    }
+    if (sockets.isEmpty) return const [];
     // Twice, in case the first packets are lost on a busy network.
     for (var round = 0; round < 2; round++) {
-      for (final to in destinations) {
+      sockets.forEach((socket, to) {
         try {
           socket.send(message, to, discoveryPort);
         } catch (_) {}
-      }
+      });
       await Future.any([done.future, Future<void>.delayed(wait ~/ 2)]);
       if (done.isCompleted) break;
     }
-    socket.close();
+    for (final socket in sockets.keys) {
+      socket.close();
+    }
     return found.values.toList();
   }
 
