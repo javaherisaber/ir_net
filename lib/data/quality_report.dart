@@ -1,4 +1,5 @@
 import 'call_quality.dart';
+import 'path_check.dart';
 import 'path_history.dart';
 import 'quality.dart';
 
@@ -155,27 +156,10 @@ class QualityReport {
   int lossyMinutes([double percent = 5]) => _judgedMinutes.where((m) => (m.lossPercent ?? 0) > percent).length;
 
   /// Complete outages: runs of minutes that had ticks without any connectivity.
-  late final List<Outage> outages = () {
-    // Two servers can share a minute (the exit IP changed), so merge by time.
-    final down = <int, double>{};
-    for (final m in scopeMinutes) {
-      if (m.downTicks == 0 || m.ticks == 0) continue;
-      final perTick = m.seconds > 0 ? m.seconds / m.ticks : 2.0;
-      down.update(m.start, (v) => v + m.downTicks * perTick, ifAbsent: () => m.downTicks * perTick);
-    }
-    final result = <Outage>[];
-    for (final ts in down.keys.toList()..sort()) {
-      final last = result.isEmpty ? null : result.last;
-      if (last != null && ts - last.end <= 60) {
-        last
-          ..end = ts
-          ..downSeconds += down[ts]!;
-      } else {
-        result.add(Outage(ts, ts, down[ts]!));
-      }
-    }
-    return result;
-  }();
+  late final List<Outage> outages = outagesOf(scopeMinutes);
+
+  /// The [outages] in numbers.
+  late final OutageSummary outageSummary = OutageSummary(outages);
 
   /// Weak buckets ([QualityStats.weak]: below "Good", or poor on ping,
   /// jitter, loss or uptime), worst first. A bucket with only a few probes
@@ -183,17 +167,7 @@ class QualityReport {
   List<QualityBin> worstPeriods({int limit = 6}) => weakPeriods.take(limit).toList();
 
   /// Every weak bucket, worst first.
-  late final List<QualityBin> weakPeriods = () {
-    final poor = [
-      for (final b in bins)
-        if (b.stats.weak) b,
-    ];
-    poor.sort((a, b) {
-      final byScore = a.stats.verdict!.value.compareTo(b.stats.verdict!.value);
-      return byScore != 0 ? byScore : (b.stats.lossPercent ?? 0).compareTo(a.stats.lossPercent ?? 0);
-    });
-    return poor;
-  }();
+  late final List<QualityBin> weakPeriods = weakBinsOf(bins);
 
   /// The verdict that explains bucket [bin]: null when it wasn't checked.
   PathMinute? blameOf(QualityBin bin) => pathBins[bin.start]?.lead;
@@ -239,4 +213,80 @@ class QualityReport {
 
   /// Whether [row] contains the exit point currently in use.
   bool isCurrent(ServerQuality row) => current != null && row.ips.contains(current!.ip);
+}
+
+/// Complete outages in [minutes]: runs of minutes that had ticks without any
+/// connectivity, oldest first. Minutes of every server count.
+List<Outage> outagesOf(Iterable<QualityWindow> minutes) {
+  // Two servers can share a minute (the exit IP changed), so merge by time.
+  final down = <int, double>{};
+  for (final m in minutes) {
+    if (m.downTicks == 0 || m.ticks == 0) continue;
+    final perTick = m.seconds > 0 ? m.seconds / m.ticks : 2.0;
+    down.update(m.start, (v) => v + m.downTicks * perTick, ifAbsent: () => m.downTicks * perTick);
+  }
+  final result = <Outage>[];
+  for (final ts in down.keys.toList()..sort()) {
+    final last = result.isEmpty ? null : result.last;
+    if (last != null && ts - last.end <= 60) {
+      last
+        ..end = ts
+        ..downSeconds += down[ts]!;
+    } else {
+      result.add(Outage(ts, ts, down[ts]!));
+    }
+  }
+  return result;
+}
+
+/// How many outages, how long down in all, and the longest one.
+class OutageSummary {
+  OutageSummary(List<Outage> outages)
+      : count = outages.length,
+        downSeconds = outages.fold<double>(0, (t, o) => t + o.downSeconds),
+        longest = outages.isEmpty ? null : outages.reduce((a, b) => b.downSeconds > a.downSeconds ? b : a);
+
+  final int count;
+  final double downSeconds;
+
+  /// The outage with the most time down; null without outages.
+  final Outage? longest;
+}
+
+/// The weak buckets of [bins] ([QualityStats.weak]: below "Good", or poor on
+/// ping, jitter, loss or uptime), worst first. A bucket with only a few
+/// probes in it has no verdict and is not one of them.
+List<QualityBin> weakBinsOf(Iterable<QualityBin> bins) {
+  final poor = [
+    for (final b in bins)
+      if (b.stats.weak) b,
+  ];
+  poor.sort((a, b) {
+    final byScore = a.stats.verdict!.value.compareTo(b.stats.verdict!.value);
+    return byScore != 0 ? byScore : (b.stats.lossPercent ?? 0).compareTo(a.stats.lossPercent ?? 0);
+  });
+  return poor;
+}
+
+/// How many of the [weak] buckets each "Where it breaks" verdict explains
+/// ([pathVerdictLabel]), the hops first.
+Map<String, int> blameCounts(Iterable<QualityBin> weak, Map<int, PathBin> pathBins) {
+  final counts = <String, int>{};
+  for (final b in weak) {
+    counts.update(pathVerdictLabel(pathBins[b.start]?.lead), (n) => n + 1, ifAbsent: () => 1);
+  }
+  const order = ['Router', 'Line', 'VPN', 'Offline', 'None', 'Can\'t tell', 'Not checked'];
+  int rank(String label) => order.contains(label) ? order.indexOf(label) : order.length;
+  return Map.fromEntries(counts.entries.toList()..sort((a, b) => rank(a.key).compareTo(rank(b.key))));
+}
+
+/// The hop [counts] (from [blameCounts]) blames most often; on a tie the
+/// nearer one. Null when no hop was blamed.
+PathHop? mostBlamedHop(Map<String, int> counts) {
+  PathHop? best;
+  for (final hop in PathHop.values) {
+    final n = counts[hop.label] ?? 0;
+    if (n > 0 && (best == null || n > counts[best.label]!)) best = hop;
+  }
+  return best;
 }

@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ir_net/data/path_check.dart';
 import 'package:ir_net/data/path_history.dart';
 import 'package:ir_net/data/quality.dart';
+import 'package:ir_net/data/quality_report.dart';
 import 'package:ir_net/quality_bloc.dart';
 import 'package:ir_net/ui/charts.dart';
 import 'package:ir_net/ui/quality_widgets.dart';
@@ -37,7 +38,7 @@ const width = 800.0;
 /// Ten minutes: minute 3 lost 30% of its probes, with the router blamed;
 /// minute 7 lost 30% too, while "Where it breaks" wasn't open (or, without
 /// [checkable], on a device that can't run it).
-QualityDashboard dashboard({bool checkable = true}) => QualityDashboard(
+QualityDashboard dashboard({bool checkable = true, List<Outage> outages = const []}) => QualityDashboard(
       filter: const QualityFilter(range: QualityRange.hour1),
       rows: const [],
       bins: [
@@ -55,6 +56,7 @@ QualityDashboard dashboard({bool checkable = true}) => QualityDashboard(
         ]),
       },
       pathCheckable: checkable,
+      outages: outages,
       binSeconds: 60,
       from: from,
       to: from + 600,
@@ -92,6 +94,37 @@ void main() {
       expect(h!.inReach, isTrue);
       expect(chartHit(const [], dx: 400, width: width, from: 0, to: 1, step: 1), isNull);
       expect(chartHit(many, dx: 10, width: 40, from: from.toDouble(), to: from + 600.0, step: 1), isNull);
+    });
+  });
+
+  group('outage summary', () {
+    testWidgets('counts the range\'s outages, their time down and the hop blamed most', (tester) async {
+      final data = dashboard(outages: [Outage(from + 120, from + 180, 90), Outage(from + 420, from + 420, 30)]);
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: QualityOutageSummary(data))));
+      expect(find.text('2 outages · 2m down · longest 1m · most often broke at Router (Wi-Fi / LAN)'), findsOneWidget);
+      expect(find.byIcon(Icons.wifi_off), findsOneWidget);
+    });
+
+    testWidgets('says so when there were none', (tester) async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: QualityOutageSummary(dashboard(checkable: false)))));
+      expect(find.textContaining('No outages · most often broke at Router'), findsOneWidget);
+      expect(find.byIcon(Icons.check_circle_outline), findsOneWidget);
+    });
+
+    test('a single outage, and no hop blamed', () {
+      final one = QualityDashboard(
+        filter: const QualityFilter(range: QualityRange.hour1),
+        rows: const [],
+        bins: const [],
+        outages: [Outage(from, from + 60, 75)],
+        binSeconds: 60,
+        from: from,
+        to: from + 600,
+        currentServer: '',
+      );
+      expect(QualityOutageSummary.text(one), '1 outage · 1m down');
+      expect(mostBlamedHop(const {'Line': 2, 'VPN': 3, 'Not checked': 9}), PathHop.vpn);
+      expect(mostBlamedHop(const {'None': 2, 'Not checked': 1}), isNull);
     });
   });
 

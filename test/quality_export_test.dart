@@ -18,6 +18,7 @@ import 'package:ir_net/data/quality_report.dart';
 import 'package:ir_net/data/quality_store.dart';
 import 'package:ir_net/data/shared_preferences.dart';
 import 'package:ir_net/quality_bloc.dart';
+import 'package:ir_net/ui/quality_widgets.dart';
 import 'package:ir_net/utils/file_delivery.dart';
 import 'package:ir_net/utils/quality_export.dart';
 import 'package:ir_net/utils/quality_monitor.dart';
@@ -134,6 +135,26 @@ void main() {
       expect(worst.every((b) => b.stats.weak), isTrue);
       expect(report.weakPeriods.take(worst.length), worst);
       expect(report.weakPeriods.length, greaterThan(worst.length), reason: 'Istanbul\'s 8 hours are weak');
+
+      // The Network quality screen sums up the same outages.
+      final dashboard = await quality.dashboard.first;
+      expect([for (final o in dashboard.outages) (o.start, o.end, o.downSeconds)],
+          [for (final o in report.outages) (o.start, o.end, o.downSeconds)]);
+      final summary = dashboard.outageSummary;
+      expect(summary.count, 3);
+      expect(summary.downSeconds, closeTo(3 * 4 * 30 * 2, 0.1));
+      expect(summary.longest!.downSeconds, closeTo(4 * 30 * 2, 0.1));
+      expect(dashboard.mostBlamed, isNull, reason: '"Where it breaks" never ran');
+      expect(QualityOutageSummary.text(dashboard), '3 outages · 12m down · longest 4m');
+
+      // A server without outages has none on screen either.
+      final calm = dashboard.rows.firstWhere((r) => r.stats.downTicks == 0);
+      quality.toggleSelected(calm.key);
+      await quality.reload();
+      final selected = await quality.dashboard.first;
+      expect(selected.filter.selected, calm.key);
+      expect(selected.outages, isEmpty);
+      expect(QualityOutageSummary.text(selected), 'No outages');
       await quality.dispose();
     });
   });
@@ -337,6 +358,10 @@ void main() {
       expect(findings, contains(endsWith('Where it broke: Router (Wi-Fi / LAN); the Wi-Fi to the router lost 32% of pings.')));
       final n = report.weakPeriods.length;
       expect(weakPeriodBlame(report), {'Router': 1, 'Line': 1, 'Not checked': n - 2});
+      final dashboard = await quality.dashboard.first;
+      expect(blameCounts(weakBinsOf(dashboard.bins), dashboard.pathBins), weakPeriodBlame(report));
+      expect(dashboard.mostBlamed, PathHop.router, reason: 'a tie goes to the nearer hop');
+      expect(QualityOutageSummary.text(dashboard), endsWith(' · most often broke at Router (Wi-Fi / LAN)'));
       expect(findings, contains(startsWith('Where the $n weak periods broke: Router 1, Line 1, Not checked ${n - 2} '
           '(some weren\'t checked: the “Where it breaks” check runs only while its card is on screen')));
       expect(reportSummary(report), contains('Where it broke: Router (Wi-Fi / LAN)'));

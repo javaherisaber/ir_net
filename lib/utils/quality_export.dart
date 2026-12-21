@@ -161,15 +161,15 @@ List<ReportFinding> reportFindings(QualityReport r) {
       out.add(ReportFinding(tone, '$text$burst.'));
     }
 
-    final outages = r.outages;
-    if (outages.isEmpty) {
+    final outages = r.outageSummary;
+    final longest = outages.longest;
+    if (longest == null) {
       if (s.ticks > 0) out.add(const ReportFinding(FindingTone.good, 'No complete outages were detected.'));
     } else {
-      final down = outages.fold<double>(0, (t, o) => t + o.downSeconds);
-      final longest = outages.reduce((a, b) => b.downSeconds > a.downSeconds ? b : a);
+      final down = outages.downSeconds;
       out.add(ReportFinding(
         _worst([FindingTone.warn, toneOfRating(QualityMetric.uptime.rate(s.uptimePercent))]),
-        'Connectivity dropped completely ${_times(outages.length)}, about '
+        'Connectivity dropped completely ${_times(outages.count)}, about '
         '${formatDuration(Duration(seconds: down.round()))} in total (uptime ${formatPercent(s.uptimePercent, digits: 2)}); '
         'the longest drop was around ${formatDayClock(longest.start)}.',
       ));
@@ -241,15 +241,7 @@ String whereItBroke(PathMinute? lead) =>
     lead == null ? 'not checked' : '${pathVerdictTitle(lead)}; ${lead.reason}';
 
 /// How many weak periods each verdict explains, the hops first.
-Map<String, int> weakPeriodBlame(QualityReport r) {
-  final counts = <String, int>{};
-  for (final b in r.weakPeriods) {
-    counts.update(pathVerdictLabel(r.blameOf(b)), (n) => n + 1, ifAbsent: () => 1);
-  }
-  const order = ['Router', 'Line', 'VPN', 'Offline', 'None', 'Can\'t tell', 'Not checked'];
-  int rank(String label) => order.contains(label) ? order.indexOf(label) : order.length;
-  return Map.fromEntries(counts.entries.toList()..sort((a, b) => rank(a.key).compareTo(rank(b.key))));
-}
+Map<String, int> weakPeriodBlame(QualityReport r) => blameCounts(r.weakPeriods, r.pathBins);
 
 // ───────────────────────────── text summary ─────────────────────────────
 
