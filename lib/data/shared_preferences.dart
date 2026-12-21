@@ -81,24 +81,31 @@ class AppSharedPreferences {
     (await _preference).setBool(_keyIsLeakPrePopulated, value);
   }
 
+  /// The monitored sites, stored joined by ";". Blank and repeated entries
+  /// are dropped, so an emptied list reads back as no sites at all (a plain
+  /// `''.split(';')` would give one blank site).
   static Future<List<String>> get leakChecklist async {
-    return ((await _preference).getString(_keyLeakCheckList) ?? '').split(';');
+    return _splitLeakChecklist((await _preference).getString(_keyLeakCheckList));
   }
 
+  static List<String> _splitLeakChecklist(String? stored) =>
+      (stored ?? '').split(';').map((e) => e.trim()).where((e) => e.isNotEmpty).toSet().toList();
+
+  /// Adds one site. A value that is blank, holds the ";" separator or is
+  /// already listed is ignored, so one entry can't become several.
   static Future<void> addToLeakChecklist(String value) async {
-    var checklist = ((await _preference).getString(_keyLeakCheckList) ?? '');
-    if (checklist == '') {
-      checklist += value;
-    } else {
-      checklist += ';$value';
-    }
-    (await _preference).setString(_keyLeakCheckList, checklist);
+    value = value.trim();
+    if (value.isEmpty || value.contains(';')) return;
+    final checklist = await leakChecklist;
+    if (checklist.contains(value)) return;
+    checklist.add(value);
+    await (await _preference).setString(_keyLeakCheckList, checklist.join(';'));
   }
 
   static Future<void> removeFromLeakChecklist(String value) async {
     final previousChecklist = await leakChecklist;
     previousChecklist.removeWhere((element) => element == value);
-    (await _preference).setString(_keyLeakCheckList, previousChecklist.join(';'));
+    await (await _preference).setString(_keyLeakCheckList, previousChecklist.join(';'));
   }
 
   /// Look for a newer IRNet release on GitHub (on by default).

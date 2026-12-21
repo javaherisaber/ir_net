@@ -324,15 +324,21 @@ class AppBloc with AppSystemTray {
   }
 
   void onAddLeakItemClick() async {
-    if (_leakInput == null || _leakInput?.trim().isEmpty == true) {
+    final input = _leakInput?.trim() ?? '';
+    if (input.isEmpty) {
       _showToast('No input entered!');
       return;
     }
-    if ((await AppSharedPreferences.leakChecklist).contains(_leakInput)) {
+    // ";" separates the stored sites: one entry would become several.
+    if (input.contains(';')) {
+      _showToast('Enter one site at a time.');
+      return;
+    }
+    if ((await AppSharedPreferences.leakChecklist).contains(input)) {
       _showToast('Repetitive input not allowed!');
       return;
     }
-    await AppSharedPreferences.addToLeakChecklist(_leakInput!);
+    await AppSharedPreferences.addToLeakChecklist(input);
     _updateLeakChecklist();
     _clearLeakInput.add(null);
     _leakInput = null;
