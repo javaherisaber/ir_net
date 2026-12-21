@@ -51,6 +51,9 @@ void main() {
   late int pings;
   Exception? pingFails;
 
+  /// What connectivity_plus says the network is.
+  var network = ['wifi'];
+
   final messenger = TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
 
   setUpAll(() {
@@ -65,7 +68,7 @@ void main() {
       return true;
     });
     messenger.setMockMethodCallHandler(
-        const MethodChannel('dev.fluttercommunity.plus/connectivity'), (_) async => ['wifi']);
+        const MethodChannel('dev.fluttercommunity.plus/connectivity'), (_) async => network);
   });
 
   setUp(() async {
@@ -73,6 +76,7 @@ void main() {
     tray = null;
     pings = 0;
     pingFails = null;
+    network = ['wifi'];
     assets = Directory.systemTemp.createTempSync('irnet_lookup');
     final current = bloc = AppBloc();
     bloc
@@ -288,14 +292,26 @@ void main() {
       // Rechecks at about 150, 300, 600 and 1200 ms after the lookup failed.
       await Future<void>.delayed(const Duration(milliseconds: 900));
       expect(pings, inInclusiveRange(2, 4));
-      if (desktop) expect(tray, 'IRNet: Network error');
+      expect(tray, 'IRNet: Network error');
 
       // Going offline ends the rechecks; the route is new.
       await bloc.onConnectivityChanged([ConnectivityResult.none]);
       final before = pings;
       await Future<void>.delayed(const Duration(milliseconds: 700));
       expect(pings, before);
-    });
+    }, skip: !desktop);
+
+    test('says OFFLINE without a network, and leaves the rechecking to its return', () async {
+      await showHome();
+      pingFails = const SocketException('Network is unreachable');
+      network = ['none'];
+      await lookupTimesOut(2);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(tray, 'IRNet: OFFLINE');
+      final before = pings;
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(pings, before, reason: 'no rechecks while offline');
+    }, skip: !desktop);
   });
 }
 

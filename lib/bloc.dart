@@ -16,6 +16,7 @@ import 'package:ir_net/utils/leak_checker.dart';
 import 'package:ir_net/utils/local_network.dart';
 import 'package:ir_net/utils/path_monitor.dart';
 import 'package:ir_net/utils/physical_link.dart';
+import 'package:ir_net/utils/platform.dart';
 import 'package:ir_net/utils/service_checker.dart';
 import 'package:ir_net/utils/update_checker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -591,7 +592,9 @@ class AppBloc with AppSystemTray {
   void _onNetworkReached() {
     _netFailures = 0;
     _recheck?.cancel();
-    if (!_trayShowsTrouble) return;
+    // Phones have no tray: a new lookup here would only fail again (Android
+    // reports its failures as two in a row) and loop with the recheck.
+    if (!_trayShowsTrouble || !PlatformUtils.isDesktop) return;
     if (_ipLookupResult.valueOrNull != null) {
       _updateCountryTrayIcon();
     } else {
@@ -601,8 +604,9 @@ class AppBloc with AppSystemTray {
     }
   }
 
+  /// Only the tray shows what a recheck finds, so phones and the web don't.
   void _scheduleRecheck() {
-    if (kIsWeb || _asleep || (_recheck?.isActive ?? false)) return;
+    if (!PlatformUtils.isDesktop || _asleep || (_recheck?.isActive ?? false)) return;
     final index = (_netFailures - 1).clamp(0, recheckDelays.length - 1);
     var wait = recheckDelays[index];
     final cap = Duration(seconds: _leakCheckInterval.value);
@@ -847,15 +851,20 @@ class AppBloc with AppSystemTray {
   /// Checks failed twice or more in a row. The tray says OFFLINE without a
   /// network, and "Network error" when the quality monitor also sees
   /// nothing get through (or can't tell). While the monitor still gets
-  /// through, the line is only slow: the tray keeps the country. Either
-  /// way the line is rechecked until a check gets through.
+  /// through, the line is only slow: the tray keeps the country. Online,
+  /// the line is rechecked until a check gets through; offline, the
+  /// network's return starts a lookup by itself.
   void _reportNetworkTrouble() async {
+    final route = _routes;
     // Unknown counts as not offline.
     final result = await _connectivityNow() ?? const [ConnectivityResult.other];
-    if (_netFailures == 0) return; // a check got through meanwhile
+    // A check got through meanwhile, or the route changed.
+    if (route != _routes || _netFailures < 2) return;
     if (result.contains(ConnectivityResult.none)) {
       _setTrayOffline();
-    } else if (quality.linkDown != false) {
+      return;
+    }
+    if (quality.linkDown != false) {
       _trayShowsTrouble = true;
       setSystemTrayStatusToNetworkError();
     } else if (_trayShowsTrouble) {
