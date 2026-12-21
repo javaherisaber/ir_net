@@ -275,6 +275,32 @@ void main() {
       expect(recovered, 1);
     });
 
+    test('the link is down after two ticks with nothing through, and unknown while not measured', () async {
+      final m = monitor([null, null, null, 90], [null])..setServer('a');
+      expect(m.linkDown, isNull, reason: 'not running');
+      m.start(); // its first tick
+      addTearDown(m.stop);
+      await Future<void>.delayed(Duration.zero);
+      expect(m.linkDown, isFalse, reason: 'one lost tick is not an outage yet');
+      await m.runTick();
+      expect(m.linkDown, isTrue);
+      await m.runTick();
+      expect(m.linkDown, isTrue);
+
+      now = now.add(const Duration(minutes: 2));
+      expect(m.linkDown, isNull, reason: 'the last tick is too old to tell');
+      now = now.subtract(const Duration(minutes: 2));
+      await m.runTick();
+      expect(m.linkDown, isFalse, reason: 'a reply got through');
+
+      m.onSleep();
+      expect(m.linkDown, isNull, reason: 'asleep');
+      m.onWake();
+      expect(m.linkDown, isNull, reason: 'settling after the wake');
+      m.stop();
+      expect(m.linkDown, isNull);
+    });
+
     test('switching server starts a new window and resets jitter', () async {
       final m = monitor([100, 140, 300, 310], [null])..setServer('a');
       await m.runTick();

@@ -244,6 +244,19 @@ class QualityStore {
     return rows.map(qualityWindowFromRow).toList();
   }
 
+  /// The minutes over `[from, to)` that had ticks without any connectivity,
+  /// oldest first, for [outagesOf]. Restricted to [servers] when given.
+  Future<List<QualityWindow>> downMinutes({required int from, required int to, List<String>? servers}) async {
+    final where = StringBuffer('down_ticks > 0 AND ts >= ? AND ts < ?');
+    final args = <Object?>[from, to];
+    if (servers != null && servers.isNotEmpty) {
+      where.write(' AND server IN (${List.filled(servers.length, '?').join(', ')})');
+      args.addAll(servers);
+    }
+    final rows = await db.rawQuery('SELECT * FROM quality_minute WHERE $where ORDER BY ts, server', args);
+    return rows.map(qualityWindowFromRow).toList();
+  }
+
   /// Earliest stored minute, for the "All" range.
   Future<int?> firstTimestamp() async {
     final rows = await db.rawQuery('SELECT MIN(ts) AS ts FROM quality_minute');

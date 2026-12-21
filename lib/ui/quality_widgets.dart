@@ -1038,10 +1038,54 @@ class _QualityHistoryCardState extends State<QualityHistoryCard> {
                 _HistoryTable(data)
               else
                 QualityHistoryChart(data: data),
+              if (data != null && data.bins.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                QualityOutageSummary(data),
+              ],
             ],
           ),
         );
       },
+    );
+  }
+}
+
+/// The range's outages in one line: how many, the time down, the longest,
+/// and the hop "Where it breaks" blamed most often.
+class QualityOutageSummary extends StatelessWidget {
+  const QualityOutageSummary(this.data, {super.key});
+  final QualityDashboard data;
+
+  /// "3 outages · 7m down · longest 4m · most often broke at Router (Wi-Fi / LAN)".
+  static String text(QualityDashboard data) {
+    final o = data.outageSummary;
+    final longest = o.longest;
+    final hop = data.mostBlamed;
+    return [
+      if (longest == null) 'No outages' else o.count == 1 ? '1 outage' : '${o.count} outages',
+      if (longest != null) ...[
+        '${formatDuration(Duration(seconds: o.downSeconds.round()))} down',
+        if (o.count > 1) 'longest ${formatDuration(Duration(seconds: longest.downSeconds.round()))}',
+      ],
+      if (hop != null) 'most often broke at ${hop.label} (${hop.detail})',
+    ].join(' · ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final down = data.outages.isNotEmpty;
+    return Row(
+      children: [
+        Icon(down ? Icons.wifi_off : Icons.check_circle_outline,
+            size: 14, color: down ? AppColors.bad : AppColors.good),
+        const SizedBox(width: 7),
+        Expanded(
+          child: Text(text(data),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: AppText.ui(11.5, FontWeight.w400, AppColors.text2)),
+        ),
+      ],
     );
   }
 }

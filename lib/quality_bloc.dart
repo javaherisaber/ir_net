@@ -146,6 +146,7 @@ class QualityDashboard {
     required this.currentServer,
     this.pathBins = const {},
     this.pathCheckable = false,
+    this.outages = const [],
   });
 
   final QualityFilter filter;
@@ -159,6 +160,18 @@ class QualityDashboard {
   /// This device can run "Where it breaks" (not iOS or the web), so a bin
   /// without a verdict is one where the card wasn't open.
   final bool pathCheckable;
+
+  /// Complete outages in the range (of the selected row's servers), oldest
+  /// first.
+  final List<Outage> outages;
+
+  /// The [outages] in numbers.
+  OutageSummary get outageSummary => OutageSummary(outages);
+
+  /// The hop "Where it breaks" blamed most often in the range's weak
+  /// buckets, as the exported report counts them; null when none was.
+  PathHop? get mostBlamed => mostBlamedHop(blameCounts(weakBinsOf(bins), pathBins));
+
   final int binSeconds;
   final int from;
   final int to;
@@ -284,6 +297,10 @@ class QualityBloc {
   QualityLive? get currentLive => _live.valueOrNull;
 
   static bool get isSupported => AppDatabase.isSupported;
+
+  /// The monitor's verdict on the line (see [QualityMonitor.linkDown]);
+  /// null while monitoring is off, unsupported, asleep or settling.
+  bool? get linkDown => monitor.linkDown;
 
 
   Future<void> initialize() async {
@@ -486,6 +503,7 @@ class QualityBloc {
       utcOffset: now.timeZoneOffset,
       servers: servers,
     );
+    final outages = outagesOf(await store.downMinutes(from: from, to: to, servers: servers));
     // The filter may have changed while querying; only publish the latest.
     if (!identical(filter, _filter.value)) return;
     _dashboard.value = QualityDashboard(
@@ -494,6 +512,7 @@ class QualityBloc {
       bins: bins,
       pathBins: pathBins,
       pathCheckable: path != null,
+      outages: outages,
       binSeconds: binSeconds,
       from: from,
       to: to,
