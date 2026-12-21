@@ -6,6 +6,7 @@ import 'package:ir_net/quality_bloc.dart';
 
 import 'package:ir_net/utils/usage_collectors.dart';
 
+import 'assessment_widgets.dart';
 import 'balance_widgets.dart';
 import 'call_device_widgets.dart';
 import 'call_widgets.dart';
@@ -321,6 +322,12 @@ class _QualitySectionState extends State<QualitySection> {
           if (bloc.quality.path != null) ...[
             const SizedBox(height: 14),
             RepaintBoundary(key: _pathCard, child: PathCheckCard(compact: widget.compact)),
+          ],
+          // Its site checks, ping probes and speed test all need native
+          // sockets, so the web build leaves it out.
+          if (!kIsWeb) ...[
+            const SizedBox(height: 14),
+            AssessmentCard(compact: widget.compact),
           ],
           const SizedBox(height: 18),
           const QualityFilterBar(),
