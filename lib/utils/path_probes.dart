@@ -242,7 +242,14 @@ class DirectResolver {
   Future<({double ms, DnsReply reply})?> query(InternetAddress server, String name) async {
     final s = await socket();
     final id = _random.nextInt(0x10000);
-    final done = Completer<DnsReply>();
+    // Null when the socket fails: the link's address can go away under it
+    // (Windows reports "Element not found"), and an error the socket's
+    // stream has no handler for would be unhandled.
+    final done = Completer<DnsReply?>();
+    void fail(Object _) {
+      if (!done.isCompleted) done.complete(null);
+    }
+
     s.listen((event) {
       if (event != RawSocketEvent.read) return;
       Datagram? d;
@@ -251,11 +258,12 @@ class DirectResolver {
         final reply = parseDnsReply(d.data);
         if (reply != null && reply.id == id && !done.isCompleted) done.complete(reply);
       }
-    });
+    }, onError: fail);
     final watch = Stopwatch()..start();
     try {
       if (s.send(buildDnsQuery(id, name), server, port) == 0) return null;
       final reply = await done.future.timeout(timeout);
+      if (reply == null) return null;
       return (ms: watch.elapsedMicroseconds / 1000, reply: reply);
     } on TimeoutException {
       return null;

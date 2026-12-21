@@ -406,8 +406,33 @@ class AppBloc with AppSystemTray {
     _leakChecklist.value = _leakChecklist.value.map((e) => e.url == item.url ? item : e).toList();
   }
 
+  /// Set once connectivity_plus fails for want of a system D-Bus (Linux):
+  /// every later check would fail the same way and leave a client open.
+  /// Other failures (NetworkManager restarting) only fail that one check.
+  bool _connectivityUnavailable = false;
+
+  void _noteConnectivityError(Object e) {
+    // dbus can't open the bus's socket: there is no system D-Bus here.
+    if (e is SocketException) _connectivityUnavailable = true;
+  }
+
   void _subscribeConnectivityChange() {
-    Connectivity().onConnectivityChanged.listen(onConnectivityChanged);
+    // On Linux, connectivity_plus starts watching NetworkManager in an async
+    // onListen: without a system D-Bus (containers, WSL, minimal installs)
+    // its failure goes to the zone that listened, not to the stream. The
+    // handler itself runs back in this zone, so its own errors still report.
+    final zone = Zone.current;
+    void unwatched(Object e) {
+      _noteConnectivityError(e);
+      debugPrint('Network changes can\'t be watched: $e');
+    }
+
+    runZonedGuarded(() {
+      Connectivity().onConnectivityChanged.listen(
+        (result) => zone.run(() => onConnectivityChanged(result)),
+        onError: unwatched,
+      );
+    }, (e, _) => unwatched(e));
   }
 
   @visibleForTesting
@@ -494,10 +519,16 @@ class AppBloc with AppSystemTray {
       _isPingingGoogle = false;
       _checkNetworkConnectivity();
       return;
-    } on SocketException catch (ex) {
+    } on Exception catch (ex) {
+      // Any failure is an answer here, and none is a bug to report: refused
+      // or reset sockets, a connection dropped mid-answer (package:http's
+      // plain ClientException), and TLS failures package:http passes on
+      // as they are (a reset handshake, a filter's or captive portal's
+      // certificate).
       _checkNetworkRefuseException(ex);
+    } finally {
+      _isPingingGoogle = false;
     }
-    _isPingingGoogle = false;
   }
 
   void _checkNetworkRefuseException(Exception ex) {
@@ -709,8 +740,26 @@ class AppBloc with AppSystemTray {
     AppNotifier.show(title, message, id: id);
   }
 
+  /// The network's state, or null when it can't be told. On Linux without a
+  /// system D-Bus, connectivity_plus's check never finishes, and its failure
+  /// comes from a future nobody awaits: it goes to this zone, not the call.
+  Future<List<ConnectivityResult>?> _connectivityNow() {
+    if (_connectivityUnavailable) return Future.value(null);
+    final done = Completer<List<ConnectivityResult>?>();
+    runZonedGuarded(() async {
+      final result = await Connectivity().checkConnectivity();
+      if (!done.isCompleted) done.complete(result);
+    }, (e, _) {
+      _noteConnectivityError(e);
+      debugPrint('Could not check the network => $e');
+      if (!done.isCompleted) done.complete(null);
+    });
+    return done.future.timeout(const Duration(seconds: 5), onTimeout: () => null);
+  }
+
   void _checkNetworkConnectivity() async {
-    final result = await (Connectivity().checkConnectivity());
+    // Unknown counts as not offline.
+    final result = await _connectivityNow() ?? const [ConnectivityResult.other];
     if (result.contains(ConnectivityResult.none)) {
       setSystemTrayStatusToOffline();
     } else {

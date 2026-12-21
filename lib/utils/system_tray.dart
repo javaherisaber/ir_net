@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -34,9 +35,37 @@ mixin AppSystemTray {
 
   void onSystemTrayExitButtonClick();
 
-  void updateSysTrayIcon(String tooltip, String iconPath) {
-    _systemTray?.setToolTip(tooltip);
-    _systemTray?.setImage(iconPath);
+  /// Whether the tray icon is in. Windows refuses it while the taskbar isn't
+  /// up yet (IRNet started with Windows), and then refuses every change to
+  /// it too ("Bad Arguments"), so changes wait here until it is.
+  bool _trayReady = false;
+  bool _trayMenuSet = false;
+  bool _trayFirstInit = true;
+  bool _trayDestroyed = false;
+  int _trayAttempts = 0;
+  Timer? _trayRetry;
+  String _trayTooltip = 'IRNet: NOT READY';
+  String? _trayImage;
+
+  /// How long to wait before adding the tray icon again after a refusal.
+  @visibleForTesting
+  Duration trayRetryDelay = const Duration(seconds: 5);
+
+  void updateSysTrayIcon(String tooltip, String iconPath) => _setTray(tooltip: tooltip, image: iconPath);
+
+  /// Shows [tooltip] and [image] in the tray now, or once its icon is in.
+  Future<void> _setTray({String? tooltip, String? image}) async {
+    final systemTray = _systemTray;
+    if (systemTray == null) return;
+    if (tooltip != null) _trayTooltip = tooltip;
+    if (image != null) _trayImage = image;
+    if (!_trayReady) return;
+    try {
+      if (tooltip != null) await systemTray.setToolTip(tooltip);
+      if (image != null) await systemTray.setImage(image);
+    } on PlatformException catch (ex) {
+      debugPrint('Could not update the tray icon => $ex');
+    }
   }
 
   /// macOS: shows [png] in the menu bar. `system_tray`'s setImage only loads
@@ -91,18 +120,27 @@ mixin AppSystemTray {
     updateSysTrayIcon(tooltip, iconPath);
   }
 
-  void setSystemTrayStatusToOffline() {
-    _systemTray?.setImage(_getIcon('assets/offline'));
-    _systemTray?.setToolTip('IRNet: OFFLINE');
+  void setSystemTrayStatusToOffline() => _setTray(tooltip: 'IRNet: OFFLINE', image: _getIcon('assets/offline'));
+
+  void setSystemTrayStatusToNetworkError() =>
+      _setTray(tooltip: 'IRNet: Network error', image: _getIcon('assets/network_error'));
+
+  Future<void> destroySystemTray() async {
+    // A try at adding the icon may be under way: it sees this and takes
+    // the icon away again rather than leave it behind after exit.
+    _trayDestroyed = true;
+    _trayRetry?.cancel();
+    if (!_trayReady) return;
+    _trayReady = false;
+    await _removeTrayIcon();
   }
 
-  void setSystemTrayStatusToNetworkError() {
-    _systemTray?.setImage(_getIcon('assets/network_error'));
-    _systemTray?.setToolTip('IRNet: Network error');
-  }
-
-  void destroySystemTray() {
-    _systemTray?.destroy();
+  Future<void> _removeTrayIcon() async {
+    try {
+      await _systemTray?.destroy();
+    } on PlatformException catch (ex) {
+      debugPrint('Could not remove the tray icon => $ex');
+    }
   }
 
   /// Brings IRNet's window to the front.
@@ -125,40 +163,64 @@ mixin AppSystemTray {
   Future<void> initSystemTray() async {
     final systemTray = _systemTray;
     final appWindow = _appWindow;
-    if (systemTray == null || appWindow == null) {
+    if (systemTray == null || appWindow == null || _trayDestroyed) {
       return;
     }
-    await systemTray.initSystemTray(
-      title: null,
-      iconPath: _getIcon('assets/loading'),
-    );
-    final Menu menu = Menu();
-    await menu.buildFrom([
-      MenuItemLabel(label: 'Show', onClicked: (menuItem) => _showWindow()),
-      MenuItemLabel(label: 'Hide', onClicked: (menuItem) => _hideWindow()),
-      MenuItemLabel(
-        label: 'Refresh',
-        onClicked: (menuItem) {
-          onSystemTrayRefreshButtonClick();
-        },
-      ),
-      MenuItemLabel(
-        label: 'Exit',
-        onClicked: (menuItem) => onSystemTrayExitButtonClick(),
-      ),
-    ]);
+    _trayRetry?.cancel();
+    final first = _trayFirstInit;
+    _trayFirstInit = false;
+    try {
+      await systemTray.initSystemTray(
+        title: null,
+        iconPath: _trayImage ?? _getIcon('assets/loading'),
+      );
+      if (!_trayMenuSet) {
+        final Menu menu = Menu();
+        await menu.buildFrom([
+          MenuItemLabel(label: 'Show', onClicked: (menuItem) => _showWindow()),
+          MenuItemLabel(label: 'Hide', onClicked: (menuItem) => _hideWindow()),
+          MenuItemLabel(
+            label: 'Refresh',
+            onClicked: (menuItem) {
+              onSystemTrayRefreshButtonClick();
+            },
+          ),
+          MenuItemLabel(
+            label: 'Exit',
+            onClicked: (menuItem) => onSystemTrayExitButtonClick(),
+          ),
+        ]);
 
-    await systemTray.setContextMenu(menu);
-    systemTray.registerSystemTrayEventHandler((eventName) {
-      debugPrint("eventName: $eventName");
-      if (eventName == kSystemTrayEventClick) {
-        _showWindow();
-      } else if (eventName == kSystemTrayEventRightClick) {
-        systemTray.popUpContextMenu();
+        await systemTray.setContextMenu(menu);
+        systemTray.registerSystemTrayEventHandler((eventName) {
+          debugPrint("eventName: $eventName");
+          if (eventName == kSystemTrayEventClick) {
+            _showWindow();
+          } else if (eventName == kSystemTrayEventRightClick) {
+            systemTray.popUpContextMenu().catchError((Object ex) => debugPrint('Could not open the tray menu => $ex'));
+          }
+        });
+        _trayMenuSet = true;
       }
-    });
-
-    appWindow.hide();
-    systemTray.setToolTip('IRNet: NOT READY');
+    } on PlatformException catch (ex) {
+      // Windows refuses the icon until the taskbar is up: try again soon,
+      // less often the longer it takes. The window stays open meanwhile, as
+      // there is no tray icon to bring it back from.
+      debugPrint('Could not add the tray icon => $ex');
+      if (_trayDestroyed) return;
+      final wait = trayRetryDelay * (++_trayAttempts).clamp(1, 12);
+      _trayRetry = Timer(wait, initSystemTray);
+      return;
+    }
+    if (_trayDestroyed) {
+      await _removeTrayIcon();
+      return;
+    }
+    _trayReady = true;
+    _trayAttempts = 0;
+    // Only a tray that came up at start hides the window: one that came up
+    // later would hide it from under someone using it.
+    if (first) appWindow.hide();
+    await _setTray(tooltip: _trayTooltip, image: _trayImage);
   }
 }

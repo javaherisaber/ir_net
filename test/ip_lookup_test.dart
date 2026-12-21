@@ -53,6 +53,7 @@ void main() {
     AppSharedPreferences.resetCache();
     SharedPreferences.setMockInitialValues({'flutter.kerioAutoLogin': false});
     messenger.setMockMethodCallHandler(const MethodChannel('flutter/system_tray/app_window'), (_) async => null);
+    messenger.setMockMethodCallHandler(const MethodChannel('flutter/system_tray/menu_manager'), (_) async => true);
     messenger.setMockMethodCallHandler(const MethodChannel('flutter/system_tray/tray'), (call) async {
       final args = call.arguments;
       if (args is Map && args['tooltip'] is String) tray = args['tooltip'] as String;
@@ -62,7 +63,7 @@ void main() {
         const MethodChannel('dev.fluttercommunity.plus/connectivity'), (_) async => ['wifi']);
   });
 
-  setUp(() {
+  setUp(() async {
     lookups = [];
     tray = null;
     assets = Directory.systemTemp.createTempSync('irnet_lookup');
@@ -83,6 +84,8 @@ void main() {
             }
             return http.Response(jsonEncode(_places[request.url.pathSegments.last]), 200);
           });
+    // The tray takes changes once its icon is in, as after initialize().
+    await bloc.initSystemTray();
     shown = const ConnectionInfo();
     final sub = bloc.ipLookupResult.listen((json) => shown = ConnectionInfo.fromJson(json));
     addTearDown(() {

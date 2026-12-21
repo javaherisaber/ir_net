@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'format.dart';
 import 'theme.dart';
@@ -225,7 +226,7 @@ class _TimeChartState extends State<TimeChart> {
   void _hover(Offset position, double width) {
     final hit = _hit(position, width);
     if (hit == null) return;
-    setState(() {
+    _setStateSoon(() {
       _hoverT = hit.t;
       _pointer = position;
       _clickable = _tappableAt(hit);
@@ -235,13 +236,31 @@ class _TimeChartState extends State<TimeChart> {
   void _tap(TapUpDetails details, double width) {
     final hit = _hit(details.localPosition, width);
     if (!_tappableAt(hit)) return;
-    // The details say all the tooltip does: hide it rather than leave it
-    // peeking out from under them (the rule still marks the point).
-    setState(() => _pointer = null);
-    widget.onPointTap!(hit!.t, details.globalPosition);
+    final onPointTap = widget.onPointTap!;
+    _soon(() {
+      // The details say all the tooltip does: hide it rather than leave it
+      // peeking out from under them (the rule still marks the point).
+      setState(() => _pointer = null);
+      onPointTap(hit!.t, details.globalPosition);
+    });
   }
 
-  void _clear() => setState(() {
+  /// Runs [action] now, or once the frame being drawn is done. A pointer
+  /// event can be handled while a frame is drawn (seen on macOS), and
+  /// setState, or opening details, isn't allowed then.
+  void _soon(VoidCallback action) {
+    if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.persistentCallbacks) {
+      action();
+      return;
+    }
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted) action();
+    });
+  }
+
+  void _setStateSoon(VoidCallback change) => _soon(() => setState(change));
+
+  void _clear() => _setStateSoon(() {
         _hoverT = null;
         _clickable = false;
       });

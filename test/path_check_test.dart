@@ -2,6 +2,7 @@
 // tied to Wi-Fi / Ethernet, the hop reports and the verdict, the monitor's
 // schedule, and the bloc that puts them together.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -20,6 +21,34 @@ import 'package:ir_net/utils/quality_monitor.dart';
 import 'package:ir_net/utils/quality_probes.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+/// A UDP socket whose link went away: sending works, then the socket's
+/// stream reports the error, as Windows does with "Element not found".
+class LostLinkSocket extends Stream<RawSocketEvent> implements RawDatagramSocket {
+  final _events = StreamController<RawSocketEvent>();
+  bool closed = false;
+
+  @override
+  StreamSubscription<RawSocketEvent> listen(void Function(RawSocketEvent event)? onData,
+          {Function? onError, void Function()? onDone, bool? cancelOnError}) =>
+      _events.stream.listen(onData, onError: onError, onDone: onDone, cancelOnError: cancelOnError);
+
+  @override
+  int send(List<int> buffer, InternetAddress address, int port) {
+    scheduleMicrotask(() => _events.addError(const SocketException('Element not found',
+        osError: OSError('Element not found', 1168))));
+    return buffer.length;
+  }
+
+  @override
+  void close() {
+    closed = true;
+    _events.close();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 /// Replies (or loses, or can't send) by script; counts its calls.
 class FakeProber implements RttProber {
@@ -294,6 +323,19 @@ Available network connection services in the current set (*=enabled):
       expect((await resolver.lookup('1.2.3.4')).single.address, '1.2.3.4', reason: 'no query for an address');
       final timed = await resolver.query(InternetAddress.loopbackIPv4, 'aparat.com');
       expect(timed!.ms, greaterThan(0));
+    });
+
+    test('resolver: a socket that fails mid-query is no answer, not an unhandled error', () async {
+      final sockets = <LostLinkSocket>[];
+      final resolver = DirectResolver(
+        socket: () async => sockets.last,
+        timeout: const Duration(seconds: 5),
+      );
+      sockets.add(LostLinkSocket());
+      final watch = Stopwatch()..start();
+      expect(await resolver.query(InternetAddress.loopbackIPv4, 'aparat.com'), isNull);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 1)), reason: 'no wait for the timeout');
+      expect(sockets.last.closed, isTrue);
     });
 
     test('Iran prober: any reply counts, a silent resolver is skipped next time', () async {
