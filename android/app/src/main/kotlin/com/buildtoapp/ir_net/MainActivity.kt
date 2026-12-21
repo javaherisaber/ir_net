@@ -54,6 +54,10 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_CHANNEL)
             .setMethodCallHandler(ShareHandler(this))
 
+        // "Install update": hands the downloaded APK to the package installer.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ir_net/update")
+            .setMethodCallHandler(ApkInstaller(this))
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, XRAY_CHANNEL)
             .setMethodCallHandler(XrayTester(applicationContext))
 

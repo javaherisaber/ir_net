@@ -4,6 +4,9 @@
     <!-- IpMonitor watches the default network to refresh the IP location. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- "Install update" in the update banner hands the APK downloaded from
+         the GitHub release to the package installer (ApkInstaller). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- Per-app data usage (NetworkStatsManager); the user grants it in
          Settings > Usage access. -->
     <uses-permission

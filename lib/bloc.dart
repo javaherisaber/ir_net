@@ -20,6 +20,8 @@ import 'package:ir_net/utils/physical_link.dart';
 import 'package:ir_net/utils/platform.dart';
 import 'package:ir_net/utils/service_checker.dart';
 import 'package:ir_net/utils/update_checker.dart';
+import 'package:ir_net/utils/update_installer_stub.dart'
+    if (dart.library.ffi) 'package:ir_net/utils/update_installer_native.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:ir_net/utils/app_info.dart';
 import 'package:ir_net/utils/system_tray.dart';
@@ -801,6 +803,10 @@ class AppBloc with AppSystemTray {
     try {
       var info = await UpdateChecker(client: client).newerThan(AppInfo.version);
       if (info != null && info.version == await AppSharedPreferences.dismissedUpdate) info = null;
+      // A newer release replaces a finished or failed install of the last one.
+      if (info?.version != _update.valueOrNull?.version && _updateDownload == null) {
+        _updateInstall.value = UpdateInstallState.idle;
+      }
       _update.value = info;
     } catch (e) {
       debugPrint('Update check failed: $e');
@@ -815,10 +821,80 @@ class AppBloc with AppSystemTray {
     launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
   }
 
+  final _updateInstall = BehaviorSubject<UpdateInstallState>.seeded(UpdateInstallState.idle);
+  UpdateDownload? _updateDownload;
+
+  /// What "Install update" is doing (download progress, errors).
+  Stream<UpdateInstallState> get updateInstall => _updateInstall.stream;
+
+  /// This platform's installer in [info], or null where IRNet can't install
+  /// itself (iOS, web) or the release has no file for this platform: the
+  /// banner then only links to the release page.
+  UpdateAsset? updateAssetFor(UpdateInfo info) {
+    final os = updateOs;
+    if (kIsWeb || os == null) return null;
+    return UpdateChecker.assetFor(info.assets, os: os, arch: updateArch);
+  }
+
+  /// Downloads this platform's installer from the release, checks it, and
+  /// starts it. On Windows the installer replaces IRNet's files, so IRNet
+  /// stops the VPN and quits; the installer starts it again when it's done.
+  Future<void> installUpdate() async {
+    final info = _update.valueOrNull;
+    final asset = info == null ? null : updateAssetFor(info);
+    if (asset == null || _updateDownload != null) {
+      if (asset == null) openUpdate();
+      return;
+    }
+    final download = _updateDownload = UpdateDownload(client: _client, asset: asset);
+    _updateInstall.value = UpdateInstallState(UpdateStage.downloading, total: asset.size);
+    String? path;
+    try {
+      path = await download.start(onProgress: (received, total) {
+        if (identical(_updateDownload, download)) {
+          _updateInstall.value = UpdateInstallState(UpdateStage.downloading, received: received, total: total);
+        }
+      });
+      _updateInstall.value = const UpdateInstallState(UpdateStage.installing);
+      final launch = await launchUpdate(path);
+      _updateInstall.value = switch (launch) {
+        UpdateLaunch.quit => const UpdateInstallState(UpdateStage.installing, message: 'Closing IRNet to update…'),
+        UpdateLaunch.opened => const UpdateInstallState(UpdateStage.done, message: 'Installer opened.'),
+        UpdateLaunch.shown => const UpdateInstallState(UpdateStage.done, message: 'Downloaded. Open the file to install.'),
+        UpdateLaunch.needsPermission => const UpdateInstallState(UpdateStage.idle,
+            message: 'Allow IRNet to install apps, then tap Install update.'),
+      };
+      if (launch == UpdateLaunch.quit) onExitClick();
+    } on UpdateCancelled {
+      _updateInstall.value = UpdateInstallState.idle;
+    } catch (e) {
+      debugPrint('Update install failed: $e');
+      // A cancel that lands while connecting shows up as the closed client's error.
+      _updateInstall.value = download.cancelled
+          ? UpdateInstallState.idle
+          : UpdateInstallState(UpdateStage.failed,
+              message: path == null ? _updateError(e) : 'The installer didn\'t start.');
+    } finally {
+      if (identical(_updateDownload, download)) _updateDownload = null;
+      download.client.close();
+    }
+  }
+
+  void cancelUpdateInstall() => _updateDownload?.cancel();
+
+  static String _updateError(Object e) {
+    if (e is UpdateVerifyException) return 'The download was damaged.';
+    if (e is TimeoutException) return 'The download stalled.';
+    if (e is UnsupportedError) return 'Install it from the release page.';
+    return 'Download failed.';
+  }
+
   /// Hides the banner until a newer release than this one.
   Future<void> dismissUpdate() async {
     final info = _update.valueOrNull;
     if (info == null) return;
+    cancelUpdateInstall();
+    _updateInstall.value = UpdateInstallState.idle;
     await AppSharedPreferences.setDismissedUpdate(info.version);
     _update.value = null;
   }

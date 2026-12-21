@@ -80,4 +80,94 @@ void main() {
     await pump(375, compact: true);
     await shot(tester, 'update_phone');
   });
+
+  group('where IRNet can install the release itself', () {
+    late int opened, installs, cancels;
+
+    Future<void> pump(WidgetTester tester, UpdateInstallState state, {double width = 240}) async {
+      tester.view.physicalSize = Size(width, 220);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(RepaintBoundary(
+        key: const ValueKey('shot'),
+        child: MaterialApp(
+          theme: buildAppTheme(),
+          debugShowCheckedModeBanner: false,
+          home: Scaffold(
+            backgroundColor: AppColors.panel,
+            body: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: UpdateBanner(
+                  testInfo: info,
+                  testCanInstall: true,
+                  testInstall: state,
+                  onOpen: () => opened++,
+                  onDismiss: () {},
+                  onInstall: () => installs++,
+                  onCancel: () => cancels++,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.pump();
+    }
+
+    setUp(() => opened = installs = cancels = 0);
+
+    testWidgets('"Install update" installs; the release page stays a link', (tester) async {
+      await tester.runAsync(loadFonts);
+      await pump(tester, UpdateInstallState.idle);
+      await shot(tester, 'update_install');
+      expect(find.text('Download on GitHub'), findsNothing);
+      await tester.tap(find.text('Update available'));
+      expect(opened, 0, reason: 'the banner itself no longer opens the page');
+      await tester.tap(find.text('Install update'));
+      expect(installs, 1);
+      await tester.tap(find.text('Release page'));
+      expect(opened, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a download shows its progress and can be cancelled', (tester) async {
+      await tester.runAsync(loadFonts);
+      await pump(tester, const UpdateInstallState(UpdateStage.downloading, received: 45, total: 100));
+      await shot(tester, 'update_downloading');
+      expect(find.text('Downloading 45%'), findsOneWidget);
+      expect(tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator)).value, 0.45);
+      expect(find.byIcon(Icons.close), findsNothing, reason: 'no hiding mid-download');
+      await tester.tap(find.text('Cancel'));
+      expect(cancels, 1);
+
+      await pump(tester, const UpdateInstallState(UpdateStage.downloading, received: 3 * 1024 * 1024));
+      expect(find.text('Downloading 3.0 MB'), findsOneWidget, reason: 'size unknown');
+    });
+
+    testWidgets('a failed download says so and offers another try', (tester) async {
+      await tester.runAsync(loadFonts);
+      await pump(tester, const UpdateInstallState(UpdateStage.failed, message: 'Download failed.'));
+      await shot(tester, 'update_failed');
+      expect(find.text('Download failed.'), findsOneWidget);
+      await tester.tap(find.text('Try again'));
+      expect(installs, 1);
+      expect(find.text('Release page'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('once the installer is open it can be opened again', (tester) async {
+      await pump(tester, const UpdateInstallState(UpdateStage.done, message: 'Installer opened.'));
+      expect(find.text('Installer opened.'), findsOneWidget);
+      expect(find.text('Install update'), findsNothing);
+      await tester.tap(find.text('Open again'));
+      expect(installs, 1, reason: 'a closed installer can be started again');
+      await tester.tap(find.text('Release page'));
+      expect(opened, 1);
+
+      await pump(tester, const UpdateInstallState(UpdateStage.installing, message: 'Closing IRNet to update…'));
+      expect(find.text('Closing IRNet to update…'), findsOneWidget);
+    });
+  });
 }
