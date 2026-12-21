@@ -51,6 +51,22 @@ void main() {
       expect(network.command, const ShortcutCommand('gnome-control-center', ['network']));
       expect(gnome.firstWhere((e) => e.shortcut == SystemShortcut.firewall).command.executable, 'gufw');
 
+      // GNOME's settings quit outside GNOME: on KDE, Wi-Fi (GNOME only) goes
+      // and Network opens KDE's own settings instead.
+      const both = {'gnome-control-center', 'systemsettings', 'cinnamon-settings'};
+      final onKde = resolveShortcuts(ShortcutOs.linux, installed: both.contains, desktop: 'KDE');
+      expect(onKde.map((e) => e.shortcut), isNot(contains(SystemShortcut.wifi)));
+      expect(onKde.firstWhere((e) => e.shortcut == SystemShortcut.networkSettings).command.executable,
+          'systemsettings');
+      final onUbuntu = resolveShortcuts(ShortcutOs.linux, installed: both.contains, desktop: 'ubuntu:GNOME');
+      expect(onUbuntu.firstWhere((e) => e.shortcut == SystemShortcut.networkSettings).command.executable,
+          'gnome-control-center');
+      expect(onUbuntu.map((e) => e.shortcut), contains(SystemShortcut.wifi));
+      // Each desktop's own tool first, even when another comes earlier.
+      final onCinnamon = resolveShortcuts(ShortcutOs.linux, installed: both.contains, desktop: 'X-Cinnamon');
+      expect(onCinnamon.firstWhere((e) => e.shortcut == SystemShortcut.networkSettings).command,
+          const ShortcutCommand('cinnamon-settings', ['network']));
+
       expect(resolveShortcuts(ShortcutOs.linux, installed: (_) => false), isEmpty);
       expect(resolveShortcuts(ShortcutOs.linux), isEmpty);
     });

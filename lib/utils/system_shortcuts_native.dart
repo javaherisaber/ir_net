@@ -11,6 +11,9 @@ ShortcutOs shortcutOs() {
 
 int macosMajor() => Platform.isMacOS ? parseMacosMajor(Platform.operatingSystemVersion) : 0;
 
+/// XDG_CURRENT_DESKTOP, e.g. "ubuntu:GNOME" or "KDE"; null elsewhere.
+String? linuxDesktop() => Platform.isLinux ? Platform.environment['XDG_CURRENT_DESKTOP'] : null;
+
 bool isInstalled(String executable) =>
     findOnPath(executable, Platform.environment['PATH'], (path) => File(path).existsSync());
 

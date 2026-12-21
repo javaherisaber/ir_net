@@ -5,6 +5,8 @@ ShortcutOs shortcutOs() => ShortcutOs.none;
 
 int macosMajor() => 0;
 
+String? linuxDesktop() => null;
+
 bool isInstalled(String executable) => false;
 
 Future<void> launchShortcut(ShortcutCommand command) async => throw UnsupportedError('No system shortcuts here');

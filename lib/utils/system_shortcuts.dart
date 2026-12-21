@@ -145,14 +145,43 @@ List<ShortcutCommand> shortcutCommands(SystemShortcut s, ShortcutOs os, {int mac
   }
 }
 
+/// The Linux desktop a settings tool belongs to, as XDG_CURRENT_DESKTOP
+/// names it (lower case); null for tools that run anywhere.
+String? _linuxToolDesktop(String executable) => switch (executable) {
+      'gnome-control-center' => 'gnome',
+      'systemsettings' || 'systemsettings5' => 'kde',
+      'cinnamon-settings' => 'cinnamon',
+      _ => null,
+    };
+
+/// Whether [command] can run on the Linux [desktop] (XDG_CURRENT_DESKTOP,
+/// e.g. "ubuntu:GNOME", "KDE", "X-Cinnamon"). GNOME's settings app quits
+/// at once outside GNOME and Unity, and being detached we'd never know,
+/// so it isn't offered there. An unknown desktop allows everything.
+bool _runsOnDesktop(ShortcutCommand command, String desktop) {
+  if (command.executable != 'gnome-control-center' || desktop.isEmpty) return true;
+  return desktop.contains('gnome') || desktop.contains('unity');
+}
+
 /// The buttons to show on [os], in card order. On Linux a tool counts only
-/// when [installed] finds it; Windows and macOS always have theirs.
-List<ShortcutEntry> resolveShortcuts(ShortcutOs os, {int macosMajor = 0, bool Function(String executable)? installed}) {
+/// when [installed] finds it, the current [desktop]'s own tool comes first,
+/// and GNOME's settings are left out on other desktops. Windows and macOS
+/// always have theirs.
+List<ShortcutEntry> resolveShortcuts(ShortcutOs os,
+    {int macosMajor = 0, bool Function(String executable)? installed, String? desktop}) {
+  final current = (desktop ?? '').toLowerCase();
+  bool own(ShortcutCommand c) {
+    final tool = _linuxToolDesktop(c.executable);
+    return tool != null && current.contains(tool);
+  }
+
   final entries = <ShortcutEntry>[];
   for (final s in SystemShortcut.values) {
     final commands = shortcutCommands(s, os, macosMajor: macosMajor);
     final command = os == ShortcutOs.linux
-        ? commands.where((c) => installed?.call(c.executable) ?? false).firstOrNull
+        ? [...commands.where(own), ...commands.where((c) => !own(c))]
+            .where((c) => _runsOnDesktop(c, current) && (installed?.call(c.executable) ?? false))
+            .firstOrNull
         : commands.firstOrNull;
     if (command != null) entries.add(ShortcutEntry(s, shortcutLabel(s, os), command));
   }
@@ -184,6 +213,7 @@ class SystemShortcuts {
     host.shortcutOs(),
     macosMajor: host.macosMajor(),
     installed: host.isInstalled,
+    desktop: host.linuxDesktop(),
   ));
 
   final List<ShortcutEntry> entries;
