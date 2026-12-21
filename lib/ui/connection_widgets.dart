@@ -178,8 +178,6 @@ class ConnectionHeroCard extends StatelessWidget {
   }
 
   Widget _wide(ConnectionInfo info) {
-    final detail =
-        [info.city, info.region, info.isp].whereType<String>().where((e) => e.isNotEmpty).join(' · ');
     return AppCard(
       gradient: AppGradients.card,
       padding: const EdgeInsets.all(22),
@@ -187,7 +185,7 @@ class ConnectionHeroCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _wideTop(info, detail),
+          _wideTop(info),
           const SizedBox(height: 18),
           Container(height: 1, color: AppColors.line),
           const SizedBox(height: 14),
@@ -197,8 +195,9 @@ class ConnectionHeroCard extends StatelessWidget {
     );
   }
 
-  /// Flag, where the traffic comes out, and the public IP and DNS.
-  Widget _wideTop(ConnectionInfo info, String detail) {
+  /// Flag, where the traffic comes out, and the public IP and DNS. The place
+  /// and the ISP are separate lines, so each copies on its own.
+  Widget _wideTop(ConnectionInfo info) {
     return Row(
       children: [
         CountryFlagTile(
@@ -217,14 +216,28 @@ class ConnectionHeroCard extends StatelessWidget {
               _countryLine(info, 24),
               const SizedBox(height: 5),
               _CopyableValue(
-                copy: detail.isEmpty ? null : detail,
+                copy: info.place.isEmpty ? null : info.place,
                 iconOnHover: true,
                 child: Text(
-                  detail.isEmpty ? 'Resolving location…' : detail,
+                  info.place.isEmpty ? (info.isp == null ? 'Resolving location…' : '—') : info.place,
                   style: AppText.ui(13, FontWeight.w400, AppColors.text2),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (info.isp != null) ...[
+                const SizedBox(height: 2),
+                _CopyableValue(
+                  copy: info.isp,
+                  iconOnHover: true,
+                  iconSize: 12,
+                  child: Text(
+                    info.isp!,
+                    style: AppText.ui(12, FontWeight.w400, AppColors.text3),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
             ],
           ),
         ),

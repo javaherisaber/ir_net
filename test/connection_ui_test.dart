@@ -211,11 +211,8 @@ void main() {
           '45.76.91.5': '45.76.91.5',
           '1.0.0.1': '1.0.0.1',
           'Germany': 'Germany',
-          if (compact) ...{
-            'Frankfurt am Main · Hesse': 'Frankfurt am Main · Hesse',
-            'The Constant Company': 'The Constant Company',
-          } else
-            'Frankfurt am Main · Hesse · The Constant Company': 'Frankfurt am Main · Hesse · The Constant Company',
+          'Frankfurt am Main · Hesse': 'Frankfurt am Main · Hesse',
+          'The Constant Company': 'The Constant Company',
         };
         for (final MapEntry(key: shown, value: value) in values.entries) {
           copied = null;
