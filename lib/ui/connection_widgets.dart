@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ir_net/main.dart';
 import 'package:ir_net/utils/cmd.dart';
+import 'package:ir_net/utils/system_shortcuts.dart';
 
 import '../shield/shield_monitor.dart';
 import 'components.dart';
@@ -386,6 +387,7 @@ class ConnectionDetails extends StatelessWidget {
     this.compact = false,
     @visibleForTesting this.testLookup,
     @visibleForTesting this.testNetwork,
+    @visibleForTesting this.testShortcuts,
   });
 
   final bool compact;
@@ -393,6 +395,7 @@ class ConnectionDetails extends StatelessWidget {
   /// Used instead of the bloc's streams (tests, screenshots).
   final Map<String, dynamic>? testLookup;
   final LocalNetworksResult? testNetwork;
+  final SystemShortcuts? testShortcuts;
 
   @override
   Widget build(BuildContext context) {
@@ -410,11 +413,15 @@ class ConnectionDetails extends StatelessWidget {
             final location = _LocationCard(info: info);
             final dns = _DnsCard(net: net);
             final local = _LocalNetworkCard(net: net);
+            final shortcuts = testShortcuts ?? SystemShortcuts.device;
             const gap = SizedBox(height: 14);
             if (compact) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [address, gap, location, gap, dns, gap, local],
+                children: [
+                  address, gap, location, gap, dns, gap, local,
+                  if (shortcuts.entries.isNotEmpty) ...[gap, SystemShortcutsCard(shortcuts: shortcuts)],
+                ],
               );
             }
             return Column(
@@ -430,6 +437,7 @@ class ConnectionDetails extends StatelessWidget {
                     Expanded(child: Column(children: [dns, gap, local])),
                   ],
                 ),
+                if (shortcuts.entries.isNotEmpty) ...[gap, SystemShortcutsCard(shortcuts: shortcuts)],
               ],
             );
           },
@@ -934,6 +942,82 @@ class _LocalNetworkCard extends StatelessWidget {
     if (l.contains('hotspot')) return Icons.wifi_tethering;
     if (l.contains('ethernet') || l.contains('lan') || l.contains('thunderbolt')) return Icons.settings_ethernet;
     return Icons.lan_outlined;
+  }
+}
+
+/// Buttons that open the system's own network screens (adapters, proxy,
+/// firewall…). Shown only where [shortcuts] has any: desktop builds.
+class SystemShortcutsCard extends StatelessWidget {
+  const SystemShortcutsCard({super.key, required this.shortcuts});
+  final SystemShortcuts shortcuts;
+
+  static IconData iconOf(SystemShortcut s) => switch (s) {
+        SystemShortcut.networkConnections => Icons.settings_ethernet,
+        SystemShortcut.networkSettings => Icons.lan_outlined,
+        SystemShortcut.wifi => Icons.wifi,
+        SystemShortcut.vpn => Icons.vpn_lock_outlined,
+        SystemShortcut.proxy => Icons.swap_horiz,
+        SystemShortcut.firewall => Icons.local_fire_department_outlined,
+        SystemShortcut.internetOptions => Icons.public,
+        SystemShortcut.deviceManager => Icons.developer_board_outlined,
+        SystemShortcut.systemMonitor => Icons.monitor_heart_outlined,
+      };
+
+  Future<void> _open(BuildContext context, ShortcutEntry entry) async {
+    if (await shortcuts.open(entry)) return;
+    if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(SnackBar(
+      content: Row(
+        children: [
+          const Icon(Icons.error_outline, size: 15, color: AppColors.warn),
+          const SizedBox(width: 9),
+          Flexible(
+            child: Text('Couldn\'t open ${entry.label}', style: AppText.ui(12.5, FontWeight.w500, AppColors.text)),
+          ),
+        ],
+      ),
+      duration: const Duration(seconds: 3),
+      backgroundColor: AppColors.card2,
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(11),
+        side: const BorderSide(color: AppColors.line2),
+      ),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AppCard(
+      padding: EdgeInsets.zero,
+      clip: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const _CardTitle(Icons.tune, 'System network settings',
+              caption: 'Open this computer\'s own network screens'),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final entry in shortcuts.entries)
+                  AppButton(
+                    label: entry.label,
+                    icon: iconOf(entry.shortcut),
+                    kind: AppButtonKind.outline,
+                    height: 34,
+                    onPressed: () => _open(context, entry),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

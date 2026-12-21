@@ -9,6 +9,7 @@ import 'package:ir_net/shield/shield_monitor.dart';
 import 'package:ir_net/ui/connection_widgets.dart';
 import 'package:ir_net/ui/theme.dart';
 import 'package:ir_net/utils/cmd.dart';
+import 'package:ir_net/utils/system_shortcuts.dart';
 
 void main() {
   Future<void> loadFonts() async {
@@ -34,7 +35,7 @@ void main() {
     ['1.1.1.1', '1.0.0.1'],
   );
 
-  Future<void> pump(WidgetTester tester, Size size, {required bool compact}) async {
+  Future<void> pump(WidgetTester tester, Size size, {required bool compact, SystemShortcuts? shortcuts}) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -46,7 +47,12 @@ void main() {
         home: Scaffold(
           body: SingleChildScrollView(
             padding: const EdgeInsets.all(20),
-            child: ConnectionDetails(compact: compact, testLookup: lookup, testNetwork: network),
+            child: ConnectionDetails(
+              compact: compact,
+              testLookup: lookup,
+              testNetwork: network,
+              testShortcuts: shortcuts ?? SystemShortcuts(const []),
+            ),
           ),
         ),
       ),
@@ -228,5 +234,32 @@ void main() {
         expect(opened, 1);
       });
     }
+  });
+
+  testWidgets('system shortcuts open their screen, and say so when one fails', (tester) async {
+    final started = <ShortcutCommand>[];
+    final shortcuts = SystemShortcuts(resolveShortcuts(ShortcutOs.windows), launch: (c) async {
+      if (c.args.contains('firewall.cpl')) throw const OSError('not found');
+      started.add(c);
+    });
+
+    await pump(tester, const Size(780, 1000), compact: false, shortcuts: shortcuts);
+    expect(find.text('System network settings'), findsOneWidget);
+    expect(find.text('Network adapters'), findsOneWidget);
+    expect(find.text('Resource monitor'), findsOneWidget);
+
+    await tester.tap(find.text('Network adapters'));
+    await tester.pump();
+    expect(started, [const ShortcutCommand('control.exe', ['ncpa.cpl'])]);
+
+    await tester.tap(find.text('Firewall'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Couldn\'t open Firewall'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+
+    // No shortcuts (phones, the browser, a bare Linux): no card.
+    await pump(tester, const Size(390, 1100), compact: true, shortcuts: SystemShortcuts(const []));
+    expect(find.text('System network settings'), findsNothing);
   });
 }
