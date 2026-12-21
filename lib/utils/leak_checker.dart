@@ -34,14 +34,16 @@ class LeakChecker {
 
   /// [proxy] is "host:port" (or "user:pass@host:port") or null for direct.
   ///
-  /// With [retry], a failure other than an HTTP answer or the filtering page
-  /// is checked once more after [retryDelay], through [retryProxy]'s proxy
-  /// when given (it may have changed meanwhile), else through [proxy].
+  /// When the first try fails for anything but an HTTP answer or the
+  /// filtering page and [retry] then says yes (asked only at that moment, so
+  /// a switch made while the first try ran counts), the site is checked once
+  /// more after [retryDelay], through [retryProxy]'s proxy when given (it may
+  /// have changed meanwhile), else through [proxy].
   Future<LeakCheckResult> check(String url,
-      {String? proxy, bool retry = false, String? Function()? retryProxy}) async {
+      {String? proxy, bool Function()? retry, String? Function()? retryProxy}) async {
     final result = await _checkOnce(url, proxy);
     final failure = result.failure;
-    if (!retry || failure == null || _answers.contains(failure.kind)) return result;
+    if (failure == null || _answers.contains(failure.kind) || retry?.call() != true) return result;
     await Future<void>.delayed(retryDelay);
     return _checkOnce(url, retryProxy != null ? retryProxy() : proxy);
   }

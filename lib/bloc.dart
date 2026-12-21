@@ -320,7 +320,13 @@ class AppBloc with AppSystemTray {
 
   void onDeleteLeakItemClick(LeakItem item) async {
     await AppSharedPreferences.removeFromLeakChecklist(item.url);
-    _updateLeakChecklist();
+    await _updateLeakChecklist();
+    // The tray's "Leaked" may have come from the site just removed.
+    final leaked = _leakChecklist.value.any((e) => e.status == LeakStatus.failed);
+    if (leaked != _foundALeakedSite) {
+      _foundALeakedSite = leaked;
+      _updateCountryTrayIcon();
+    }
   }
 
   void onAddLeakItemClick() async {
@@ -339,9 +345,15 @@ class AppBloc with AppSystemTray {
       return;
     }
     await AppSharedPreferences.addToLeakChecklist(input);
-    _updateLeakChecklist();
+    await _updateLeakChecklist();
     _clearLeakInput.add(null);
     _leakInput = null;
+    // Checked now rather than at the next round.
+    if (!kIsWeb) {
+      for (final item in _leakChecklist.value) {
+        if (item.url == input && item.status == null) unawaited(_checkLeakedSite(item, _leakRound));
+      }
+    }
   }
 
   void onKerioLoginClick() async {
@@ -357,8 +369,11 @@ class AppBloc with AppSystemTray {
     await KerioUtils.login(client: kerioClient);
   }
 
+  /// Reads the sites back after one was added or removed. The others keep
+  /// their rows, with their last result and any check still running.
   Future<void> _updateLeakChecklist() async {
-    _leakChecklist.value = (await AppSharedPreferences.leakChecklist).map((e) => LeakItem(e)).toList();
+    final known = {for (final item in _leakChecklist.valueOrNull ?? const <LeakItem>[]) item.url: item};
+    _leakChecklist.value = (await AppSharedPreferences.leakChecklist).map((e) => known[e] ?? LeakItem(e)).toList();
   }
 
   void _verifyLeakedSites() async {
@@ -405,16 +420,21 @@ class AppBloc with AppSystemTray {
     return IOClient(httpClient);
   }
 
-  final _leakChecker = LeakChecker();
+  /// Checks the monitored sites; tests swap in a fake.
+  @visibleForTesting
+  LeakChecker leakChecker = LeakChecker();
 
   Future<void> _checkLeakedSite(LeakItem item, int round) async {
     item.status = LeakStatus.loading;
     _replaceLeakItemInChecklist(item);
     // Right after a switch, a failure gets one more try (with the proxy as
     // it is by then) before the site shows as unreachable.
-    final result = await _leakChecker.check(item.url,
-        proxy: _effectiveProxy, retry: _justSwitched, retryProxy: () => _effectiveProxy);
+    // It is asked once the first try has failed, so a switch made meanwhile counts.
+    final result = await leakChecker.check(item.url,
+        proxy: _effectiveProxy, retry: () => _justSwitched, retryProxy: () => _effectiveProxy);
     if (round != _leakRound) return; // a newer round checks it again
+    // Removed meanwhile: its result must not flag a leak.
+    if (!_leakChecklist.value.any((e) => identical(e, item))) return;
     item.status = result.ok ? LeakStatus.passed : LeakStatus.failed;
     item.ms = result.ms;
     item.failure = result.failure;

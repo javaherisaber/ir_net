@@ -159,7 +159,7 @@ void main() {
         await r.response.close();
       };
       final checker = LeakChecker(retryDelay: Duration.zero);
-      final result = await checker.check(url('/flaky'), retry: true);
+      final result = await checker.check(url('/flaky'), retry: () => true);
       expect(result.ok, isTrue);
       expect(calls, 2);
 
@@ -169,12 +169,16 @@ void main() {
         final socket = await r.response.detachSocket(writeHeaders: false);
         socket.destroy();
       };
-      expect((await checker.check(url('/down'), retry: true)).ok, isFalse);
+      expect((await checker.check(url('/down'), retry: () => true)).ok, isFalse);
       expect(calls, 2, reason: 'one retry, no more');
 
       calls = 0;
       expect((await checker.check(url('/down'))).ok, isFalse);
       expect(calls, 1, reason: 'no retry unless asked');
+
+      calls = 0;
+      expect((await checker.check(url('/down'), retry: () => false)).ok, isFalse);
+      expect(calls, 1, reason: 'no retry when the answer is no');
     });
 
     test('a real answer (403, the filtering page) is not retried', () async {
@@ -182,7 +186,7 @@ void main() {
         r.response.statusCode = 403;
         await r.response.close();
       };
-      final result = await LeakChecker(retryDelay: Duration.zero).check(url('/sanctioned'), retry: true);
+      final result = await LeakChecker(retryDelay: Duration.zero).check(url('/sanctioned'), retry: () => true);
       expect(result.failure!.kind, LeakFailureKind.blocked);
       expect(seen, ['HEAD /sanctioned']);
     });
@@ -194,7 +198,7 @@ void main() {
       handlers['/ok'] = (r) async => r.response.close();
       // The old proxy is gone after the switch; the site is reached directly.
       final result = await LeakChecker(retryDelay: Duration.zero)
-          .check(url('/ok'), proxy: deadProxy, retry: true, retryProxy: () => null);
+          .check(url('/ok'), proxy: deadProxy, retry: () => true, retryProxy: () => null);
       expect(result.ok, isTrue);
       expect(seen, ['HEAD /ok']);
     });
