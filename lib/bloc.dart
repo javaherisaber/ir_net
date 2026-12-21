@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -12,6 +11,7 @@ import 'package:ir_net/data/kerio.dart';
 import 'package:ir_net/data/leak_item.dart';
 import 'package:ir_net/data/shared_preferences.dart';
 import 'package:ir_net/utils/cmd.dart';
+import 'package:ir_net/utils/ip_lookup.dart';
 import 'package:ir_net/utils/leak_checker.dart';
 import 'package:ir_net/utils/local_network.dart';
 import 'package:ir_net/utils/path_monitor.dart';
@@ -544,14 +544,11 @@ class AppBloc with AppSystemTray {
     if (!kIsWeb && Platform.isAndroid) return _requestAndroidIpLookup(force: force);
     final lookup = ++_ipLookupsStarted;
     final shieldToken = shield.lookupTokenFor(_effectiveProxy);
-    const timeout = Duration(seconds: 10);
     final Map json;
     try {
-      final ipv4 = (await ipLookupClient().get(Uri.parse("https://api.ipify.org")).timeout(timeout)).body;
-      final uri = Uri.parse('http://ip-api.com/json/$ipv4?fields=8923');
-      final answer = jsonDecode((await ipLookupClient().get(uri).timeout(timeout)).body);
-      if (answer is! Map) throw const FormatException('No location in the answer');
-      json = answer;
+      // ip-api.com, then geojs.io, then ipwho.is. A page served over HTTPS
+      // can't reach ip-api.com (plain HTTP only).
+      json = await lookupPublicIp(ipLookupClient, plainHttp: !(kIsWeb && Uri.base.scheme == 'https'));
     } on Exception catch (ex) {
       if (lookup <= _ipLookupSettled) return;
       _checkNetworkRefuseException(ex);
@@ -833,7 +830,8 @@ class AppBloc with AppSystemTray {
     }
     final country = json['country'];
     final countryCode = json['countryCode'];
-    bool isIran = country == 'Iran';
+    // The code, not the name: the services may spell the name differently.
+    bool isIran = countryCode == 'IR';
     final leaked = _foundALeakedSite || (!kIsWeb && services.leaking);
     var tooltip = '';
     if (leaked) {

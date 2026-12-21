@@ -11,7 +11,8 @@ import 'frame_safe.dart';
 import 'shield_widgets.dart';
 import 'theme.dart';
 
-/// Parsed view of `bloc.ipLookupResult` (ip-api.com json, fields=8923).
+/// Parsed view of `bloc.ipLookupResult` (ip-api.com's shape, whichever
+/// service answered: see utils/ip_lookup.dart).
 class ConnectionInfo {
   const ConnectionInfo({
     this.country,
@@ -43,7 +44,7 @@ class ConnectionInfo {
   }
 
   bool get hasData => country != null;
-  bool get isIran => country == 'Iran';
+  bool get isIran => countryCode == null ? country == 'Iran' : countryCode!.toUpperCase() == 'IR';
 
   /// "Enschede · Overijssel" – the parts that are present.
   String get place => [city, region].whereType<String>().where((e) => e.isNotEmpty).join(' · ');

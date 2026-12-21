@@ -46,6 +46,9 @@ void main() {
   /// The tray icon's tooltip (desktops).
   String? tray;
 
+  /// ip-api.com answers 429 (rate-limited) while true, so geojs.io answers.
+  var ipApiDown = false;
+
   final messenger = TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
 
   setUpAll(() {
@@ -66,6 +69,7 @@ void main() {
   setUp(() async {
     lookups = [];
     tray = null;
+    ipApiDown = false;
     assets = Directory.systemTemp.createTempSync('irnet_lookup');
     bloc = AppBloc()
       ..kerioClient = (() => MockClient((_) async => http.Response('', 200)))
@@ -82,7 +86,24 @@ void main() {
               lookups.add(lookup);
               return http.Response(await lookup.future, 200);
             }
-            return http.Response(jsonEncode(_places[request.url.pathSegments.last]), 200);
+            if (request.url.host == 'ip-api.com') {
+              if (ipApiDown) return http.Response('', 429);
+              return http.Response(jsonEncode(_places[request.url.pathSegments.last]), 200);
+            }
+            if (request.url.host == 'get.geojs.io') {
+              final place = _places[request.url.pathSegments.last.replaceAll('.json', '')];
+              if (place == null) return http.Response('[]', 200);
+              return http.Response(
+                  jsonEncode({
+                    'ip': place['query'],
+                    'country': place['country'],
+                    'country_code': place['countryCode'],
+                    'city': place['city'],
+                    'organization_name': place['isp'],
+                  }),
+                  200);
+            }
+            throw SocketException('Failed host lookup: ${request.url.host}');
           });
     // The tray takes changes once its icon is in, as after initialize().
     await bloc.initSystemTray();
@@ -184,6 +205,21 @@ void main() {
     (await lookup(4)).complete(_home);
     await settle();
     expect(shown.ip, _home);
+  });
+  test('ip-api.com down: geojs.io says where the traffic comes out', () async {
+    ipApiDown = true;
+    await showHome();
+    expect(shown.countryCode, 'IR');
+    expect(vpnStateOf(shown), VpnState.exposed);
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) expect(tray, 'IRNet: Iran');
+
+    bloc.onVpnChanged();
+    (await lookup(2)).complete(_vpn);
+    await settle();
+    expect(shown.ip, _vpn);
+    expect(shown.isp, 'VPN host');
+    expect(vpnStateOf(shown), VpnState.protected);
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) expect(tray, 'IRNet: Germany');
   });
 }
 
