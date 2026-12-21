@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -71,7 +73,13 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 40));
 
     final init = tray.singleWhere((c) => c.method == 'InitSystemTray');
-    expect((init.arguments as Map)['iconpath'], contains('offline'), reason: 'starts with the latest icon');
+    // The plugin sends macOS the icon file itself (base64), not its path.
+    final icon = (init.arguments as Map)['iconpath'] as String;
+    if (Platform.isMacOS) {
+      expect(icon, base64Encode(File('assets/offline.ico').readAsBytesSync()), reason: 'starts with the latest icon');
+    } else {
+      expect(icon, contains('offline'), reason: 'starts with the latest icon');
+    }
     expect(shownTooltip(), 'IRNet: OFFLINE');
     expect(tray.where((c) => c.method == 'SetContextMenu'), hasLength(1));
     expect(window, isNot(contains('HideAppWindow')),

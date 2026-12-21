@@ -327,25 +327,40 @@ exit 3
       String output() => 'ESTAB 0 0 10.0.0.2:5000 203.0.113.1:443 users:(("firefox",pid=1,fd=3)) ino:9 <->\n'
           '\t cubic bytes_sent:10 bytes_received:$counters\n';
       final batches = <List<FlowDelta>>[];
+      var reads = 0;
       final collector = SsCollector(
         interval: const Duration(milliseconds: 30),
-        runSs: () async => ProcessResult(0, 0, output(), ''),
+        runSs: () async {
+          reads++;
+          return ProcessResult(0, 0, output(), '');
+        },
         localInterfaces: () async => const {},
       );
+      // Waits for what happened rather than for a set time, so a busy test
+      // machine (CI) can't move the counters before the baseline is read.
+      Future<void> until(bool Function() done) async {
+        for (var i = 0; i < 500 && !done(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      }
+
       var sub = collector.start().listen(batches.add);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await until(() => reads >= 1);
+      await Future<void>.delayed(Duration.zero); // the baseline is taken
       counters += 500;
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await until(() => batches.isNotEmpty);
       await sub.cancel();
       await collector.stop();
       expect(batches.expand((b) => b).map((d) => d.rx), [500]);
 
       batches.clear();
       counters += 1000000; // moved while paused
+      final before = reads;
       sub = collector.start().listen(batches.add);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await until(() => reads > before);
+      await Future<void>.delayed(Duration.zero);
       counters += 7;
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await until(() => batches.isNotEmpty);
       await sub.cancel();
       await collector.stop();
       expect(batches.expand((b) => b).map((d) => d.rx), [7], reason: 'paused traffic is not counted');

@@ -328,12 +328,15 @@ void main() {
       final finder = ShareFinder(discoveryPort: responder.boundPort);
       final targets = [InternetAddress.loopbackIPv4];
       try {
-        final byId = await finder.find(hostId: 'ID1', targets: targets);
+        // A find for a share ends as soon as it answers, so a long wait costs
+        // nothing here and keeps a busy test machine (CI) from missing it.
+        const slow = Duration(seconds: 6);
+        final byId = await finder.find(hostId: 'ID1', targets: targets, wait: slow);
         expect(byId.map((f) => (f.hostId, f.port, f.name)), contains(('ID1', 51999, 'Host')));
         expect(await finder.find(targets: targets), isEmpty);
         expect(await finder.find(hostId: 'OTHER', targets: targets), isEmpty);
         responder.pairing = true;
-        final any = await finder.find(targets: targets);
+        final any = await finder.find(targets: targets, wait: slow);
         expect(any.any((f) => f.hostId == 'ID1' && f.pairing), isTrue);
       } finally {
         responder.stop();

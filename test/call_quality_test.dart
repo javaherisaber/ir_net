@@ -170,7 +170,9 @@ void main() {
           lookup: (_) async => [InternetAddress.loopbackIPv4],
           packets: 80,
           spacing: const Duration(milliseconds: 5),
-          lossTimeout: const Duration(milliseconds: 300),
+          // Long enough that a busy test machine (CI) doesn't turn slow
+          // replies into lost ones; a reply that comes counts.
+          lossTimeout: const Duration(seconds: 2),
           downloadUrl: 'http://127.0.0.1:${http.port}/__down?bytes=300000',
           uploadUrl: 'http://127.0.0.1:${http.port}/__up',
           uploadBytes: 200000,
