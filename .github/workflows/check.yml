@@ -53,11 +53,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The database tests load the system SQLite over FFI (sqlite3 2.x).
-      # Usually on the image already; this makes sure.
+      # The database tests load the system SQLite over FFI (sqfliteFfiInit).
+      # sqlite3 2.x opens `libsqlite3.so`, a name only the -dev package
+      # installs (libsqlite3-0 has just libsqlite3.so.0).
       - name: Install SQLite
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-0
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev
 
       - uses: subosito/flutter-action@v2
         with:
