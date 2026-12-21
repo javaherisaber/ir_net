@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ir_net/shield/shield_monitor.dart';
 import 'package:ir_net/ui/connection_widgets.dart';
 import 'package:ir_net/ui/theme.dart';
 import 'package:ir_net/utils/cmd.dart';
@@ -65,14 +66,19 @@ void main() {
     });
   }
 
-  testWidgets('details read clearly, and a local IP copies on click', (tester) async {
-    await tester.runAsync(loadFonts);
-    String? copied;
+  String? copied;
+  void mockClipboard(WidgetTester tester) {
+    copied = null;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String?;
       return null;
     });
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+  }
+
+  testWidgets('details read clearly, and a local IP copies on click', (tester) async {
+    await tester.runAsync(loadFonts);
+    mockClipboard(tester);
 
     await pump(tester, const Size(780, 640), compact: false);
     expect(find.text('Germany'), findsWidgets);
@@ -98,5 +104,132 @@ void main() {
     expect(copied, '1.0.0.1');
     await tester.pump(const Duration(seconds: 3));
     await shot(tester, 'connection_phone');
+  });
+
+  testWidgets('every location value copies on click, and Copy all copies them as lines', (tester) async {
+    mockClipboard(tester);
+    await pump(tester, const Size(780, 640), compact: false);
+
+    for (final (finder, value) in [
+      (find.text('Germany').last, 'Germany'),
+      (find.text('Hesse'), 'Hesse'),
+      (find.text('Frankfurt am Main'), 'Frankfurt am Main'),
+      (find.text('The Constant Company').last, 'The Constant Company'),
+      // The "You appear in" card's place and ISP lines.
+      (find.text('Frankfurt am Main, Hesse'), 'Frankfurt am Main, Hesse'),
+      (find.text('The Constant Company').first, 'The Constant Company'),
+    ]) {
+      copied = null;
+      await tester.tap(finder);
+      await tester.pump();
+      expect(copied, value);
+    }
+
+    await tester.tap(find.text('Copy all'));
+    await tester.pump();
+    expect(
+        copied,
+        'Public IP: 45.76.91.5\n'
+        'Country: Germany (DE)\n'
+        'Region: Hesse\n'
+        'City: Frankfurt am Main\n'
+        'Network: The Constant Company\n'
+        'DNS: 1.1.1.1, 1.0.0.1\n'
+        'Local IP: Wi-Fi (en0) 192.168.70.133\n'
+        'Local IP: VPN tunnel (utun4) 240.0.0.2');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Copied connection details', findRichText: true), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+
+    // Phone layout has Copy all too.
+    await pump(tester, const Size(390, 1100), compact: true);
+    copied = null;
+    await tester.tap(find.text('Copy all'));
+    await tester.pump();
+    expect(copied, startsWith('Public IP: 45.76.91.5\n'));
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  test('connectionSummary leaves out what is unknown', () {
+    expect(connectionSummary(const ConnectionInfo(), null), '');
+    expect(connectionSummary(const ConnectionInfo(ip: '1.2.3.4', country: 'Iran'), null),
+        'Public IP: 1.2.3.4\nCountry: Iran');
+  });
+
+  testWidgets('unknown values have nothing to copy', (tester) async {
+    mockClipboard(tester);
+    tester.view.physicalSize = const Size(780, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(),
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: ConnectionDetails(testLookup: const {'query': '5.6.7.8'}, testNetwork: LocalNetworksResult([], [])),
+        ),
+      ),
+    ));
+    await tester.pump();
+    await tester.tap(find.text('—').first);
+    await tester.pump();
+    expect(copied, isNull, reason: 'a dash is never copied');
+    expect(find.byTooltip('Copy 5.6.7.8'), findsOneWidget);
+    expect(find.byTooltip('Copy —'), findsNothing);
+  });
+
+  group('"Connected from" tile', () {
+    late ShieldMonitor shield;
+    setUp(() => shield = ShieldMonitor(route: () => null, routeChanges: () => const Stream.empty()));
+    tearDown(() => shield.dispose());
+
+    for (final compact in [false, true]) {
+      testWidgets('its values copy on click, the rest opens the details (${compact ? 'phone' : 'desktop'})',
+          (tester) async {
+        mockClipboard(tester);
+        var opened = 0;
+        tester.view.physicalSize = compact ? const Size(390, 700) : const Size(1000, 400);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(20),
+              child: ConnectionHeroCard(
+                compact: compact,
+                onDetails: () => opened++,
+                testLookup: lookup,
+                testNetwork: network,
+                testShield: shield,
+              ),
+            ),
+          ),
+        ));
+        await tester.pump();
+
+        final values = {
+          '45.76.91.5': '45.76.91.5',
+          '1.0.0.1': '1.0.0.1',
+          'Germany': 'Germany',
+          if (compact) ...{
+            'Frankfurt am Main · Hesse': 'Frankfurt am Main · Hesse',
+            'The Constant Company': 'The Constant Company',
+          } else
+            'Frankfurt am Main · Hesse · The Constant Company': 'Frankfurt am Main · Hesse · The Constant Company',
+        };
+        for (final MapEntry(key: shown, value: value) in values.entries) {
+          copied = null;
+          await tester.tap(find.text(shown));
+          await tester.pump();
+          expect(copied, value, reason: shown);
+        }
+        expect(opened, 0, reason: 'copying does not open the details');
+        await tester.pump(const Duration(seconds: 3));
+
+        await tester.tap(find.text('CONNECTED FROM'));
+        await tester.pump();
+        expect(opened, 1);
+      });
+    }
   });
 }

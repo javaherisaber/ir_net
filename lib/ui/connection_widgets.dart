@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:ir_net/main.dart';
 import 'package:ir_net/utils/cmd.dart';
 
+import '../shield/shield_monitor.dart';
 import 'components.dart';
 import 'frame_safe.dart';
 import 'shield_widgets.dart';
@@ -47,6 +48,24 @@ class ConnectionInfo {
 
   /// "Enschede · Overijssel" – the parts that are present.
   String get place => [city, region].whereType<String>().where((e) => e.isNotEmpty).join(' · ');
+}
+
+/// The connection stats as plain text lines ("Public IP: 1.2.3.4", ...), for
+/// "Copy all". Unknown values are left out.
+String connectionSummary(ConnectionInfo info, LocalNetworksResult? net) {
+  final dns = net?.dns.where((e) => e.isNotEmpty).toList() ?? const <String>[];
+  final country = info.country == null
+      ? null
+      : (info.countryCode == null ? info.country : '${info.country} (${info.countryCode})');
+  return [
+    if (info.ip != null) 'Public IP: ${info.ip}',
+    if (country != null) 'Country: $country',
+    if (info.region != null) 'Region: ${info.region}',
+    if (info.city != null) 'City: ${info.city}',
+    if (info.isp != null) 'Network: ${info.isp}',
+    if (dns.isNotEmpty) 'DNS: ${dns.join(', ')}',
+    for (final inf in net?.interfaces ?? const <NetworkInterface>[]) 'Local IP: ${inf.interfaceName} ${inf.ipv4}',
+  ].join('\n');
 }
 
 enum VpnState { checking, protected, exposed }
@@ -104,17 +123,31 @@ class ConnectionChip extends StatelessWidget {
   }
 }
 
-/// Big "Connected from" banner. [compact] = mobile vertical layout.
+/// Big "Connected from" banner. [compact] = mobile vertical layout. Its IP,
+/// DNS, country, place and ISP copy on click; the rest opens [onDetails].
 class ConnectionHeroCard extends StatelessWidget {
-  const ConnectionHeroCard({super.key, this.compact = false, this.onDetails});
+  const ConnectionHeroCard({
+    super.key,
+    this.compact = false,
+    this.onDetails,
+    @visibleForTesting this.testLookup,
+    @visibleForTesting this.testNetwork,
+    @visibleForTesting this.testShield,
+  });
 
   final bool compact;
   final VoidCallback? onDetails;
 
+  /// Used instead of the bloc's streams (tests, screenshots).
+  final Map<String, dynamic>? testLookup;
+  final LocalNetworksResult? testNetwork;
+  final ShieldMonitor? testShield;
+
   @override
   Widget build(BuildContext context) {
     return StreamBuilder(
-      stream: bloc.ipLookupResult,
+      stream: testLookup == null ? bloc.ipLookupResult : Stream.value(testLookup),
+      initialData: testLookup,
       builder: (context, snapshot) {
         final info = ConnectionInfo.fromJson(snapshot.data);
         return compact ? _compact(info) : _wide(info);
@@ -126,10 +159,14 @@ class ConnectionHeroCard extends StatelessWidget {
     return Row(
       children: [
         Flexible(
-          child: Text(
-            info.country ?? 'Detecting…',
-            style: AppText.ui(size, FontWeight.w700, AppColors.text, height: 1),
-            overflow: TextOverflow.ellipsis,
+          child: _CopyableValue(
+            copy: info.country,
+            iconOnHover: true,
+            child: Text(
+              info.country ?? 'Detecting…',
+              style: AppText.ui(size, FontWeight.w700, AppColors.text, height: 1),
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ),
         if (info.countryCode != null) ...[
@@ -154,7 +191,7 @@ class ConnectionHeroCard extends StatelessWidget {
           const SizedBox(height: 18),
           Container(height: 1, color: AppColors.line),
           const SizedBox(height: 14),
-          const ShieldStatusLine(),
+          ShieldStatusLine(monitor: testShield),
         ],
       ),
     );
@@ -179,16 +216,20 @@ class ConnectionHeroCard extends StatelessWidget {
               const SizedBox(height: 6),
               _countryLine(info, 24),
               const SizedBox(height: 5),
-              Text(
-                detail.isEmpty ? 'Resolving location…' : detail,
-                style: AppText.ui(13, FontWeight.w400, AppColors.text2),
-                overflow: TextOverflow.ellipsis,
+              _CopyableValue(
+                copy: detail.isEmpty ? null : detail,
+                iconOnHover: true,
+                child: Text(
+                  detail.isEmpty ? 'Resolving location…' : detail,
+                  style: AppText.ui(13, FontWeight.w400, AppColors.text2),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ],
           ),
         ),
         const SizedBox(width: 16),
-        _IpDnsSummary(ip: info.ip),
+        _IpDnsSummary(ip: info.ip, testNetwork: testNetwork),
         if (onDetails != null) ...[
           const SizedBox(width: 10),
           const Icon(Icons.chevron_right, size: 20, color: AppColors.text3),
@@ -212,7 +253,7 @@ class ConnectionHeroCard extends StatelessWidget {
             children: [
               CountryFlagTile(countryCode: info.countryCode, size: 42, iconSize: 22),
               const SizedBox(width: 12),
-              Flexible(child: _IpDnsSummary(ip: info.ip)),
+              Flexible(child: _IpDnsSummary(ip: info.ip, testNetwork: testNetwork)),
             ],
           ),
           const SizedBox(height: 14),
@@ -220,9 +261,13 @@ class ConnectionHeroCard extends StatelessWidget {
           const SizedBox(height: 6),
           _countryLine(info, 21),
           const SizedBox(height: 4),
-          Text(
-            info.place.isEmpty ? 'Resolving location…' : info.place,
-            style: AppText.ui(13, FontWeight.w400, AppColors.text2),
+          _CopyableValue(
+            copy: info.place.isEmpty ? null : info.place,
+            iconOnHover: true,
+            child: Text(
+              info.place.isEmpty ? 'Resolving location…' : info.place,
+              style: AppText.ui(13, FontWeight.w400, AppColors.text2),
+            ),
           ),
           const SizedBox(height: 14),
           Container(height: 1, color: AppColors.line),
@@ -230,14 +275,19 @@ class ConnectionHeroCard extends StatelessWidget {
           const Overline('ISP'),
           const SizedBox(height: 2),
           // Long ISP names ("Iran Telecommunication Company PJS") end in "…".
-          Text(info.isp ?? '—',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppText.mono(13, FontWeight.w500, AppColors.text)),
+          _CopyableValue(
+            copy: info.isp,
+            iconOnHover: true,
+            child: Text(info.isp ?? '—',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.mono(13, FontWeight.w500, AppColors.text)),
+          ),
           const SizedBox(height: 14),
           Container(height: 1, color: AppColors.line),
           const SizedBox(height: 12),
           ShieldStatusLine(
+            monitor: testShield,
             // The whole card opens the details (the shield's card is there);
             // this just says so.
             trailing: onDetails == null
@@ -257,16 +307,19 @@ class ConnectionHeroCard extends StatelessWidget {
 }
 
 /// Public IP and DNS servers, right-aligned, for the "Connected from" tile.
-/// Every DNS server gets its own line; iOS has none to show.
+/// Every DNS server gets its own line; iOS has none to show. Each value
+/// copies on click.
 class _IpDnsSummary extends StatelessWidget {
-  const _IpDnsSummary({required this.ip});
+  const _IpDnsSummary({required this.ip, this.testNetwork});
   final String? ip;
+  final LocalNetworksResult? testNetwork;
 
   @override
   Widget build(BuildContext context) {
     final showDns = !kIsWeb && !Platform.isIOS;
     return StreamBuilder<LocalNetworksResult>(
-      stream: bloc.localNetwork,
+      stream: testNetwork == null ? bloc.localNetwork : Stream.value(testNetwork!),
+      initialData: testNetwork,
       builder: (context, snapshot) {
         final dns = snapshot.data?.dns.where((e) => e.isNotEmpty).toList() ?? const <String>[];
         return Column(
@@ -296,7 +349,11 @@ class _IpDnsSummary extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               for (final v in values)
-                Text(v, style: AppText.mono(13, FontWeight.w500, AppColors.text), textAlign: TextAlign.right),
+                _CopyableValue(
+                  copy: v == '—' ? null : v.replaceAll(' (Private DNS)', ''),
+                  iconSize: 12,
+                  child: Text(v, style: AppText.mono(13, FontWeight.w500, AppColors.text), textAlign: TextAlign.right),
+                ),
             ],
           ),
         ),
@@ -306,8 +363,9 @@ class _IpDnsSummary extends StatelessWidget {
 }
 
 /// The Connection details screen: where you appear (with the public IP),
-/// the location facts, DNS servers and this device's local addresses. IPs
-/// and DNS servers copy on click. [compact] = phone layout (stacked).
+/// the location facts, DNS servers and this device's local addresses. Every
+/// value copies on click, and "Copy all" copies them all as text lines.
+/// [compact] = phone layout (stacked).
 class ConnectionDetails extends StatelessWidget {
   const ConnectionDetails({
     super.key,
@@ -334,7 +392,7 @@ class ConnectionDetails extends StatelessWidget {
           initialData: testNetwork,
           builder: (context, netSnap) {
             final net = netSnap.data;
-            final address = _AddressCard(info: info, compact: compact);
+            final address = _AddressCard(info: info, summary: connectionSummary(info, net), compact: compact);
             final location = _LocationCard(info: info);
             final dns = _DnsCard(net: net);
             final local = _LocalNetworkCard(net: net);
@@ -367,8 +425,9 @@ class ConnectionDetails extends StatelessWidget {
   }
 }
 
-/// Copies [value] and says so.
-Future<void> copyToClipboard(BuildContext context, String value) async {
+/// Copies [value] and says so, naming it [label] when given (for long or
+/// multi-line text).
+Future<void> copyToClipboard(BuildContext context, String value, {String? label}) async {
   await Clipboard.setData(ClipboardData(text: value));
   if (!context.mounted) return;
   final messenger = ScaffoldMessenger.maybeOf(context);
@@ -382,7 +441,10 @@ Future<void> copyToClipboard(BuildContext context, String value) async {
           child: Text.rich(
             TextSpan(children: [
               const TextSpan(text: 'Copied '),
-              TextSpan(text: value, style: AppText.mono(12.5, FontWeight.w600, AppColors.text)),
+              if (label != null)
+                TextSpan(text: label)
+              else
+                TextSpan(text: value, style: AppText.mono(12.5, FontWeight.w600, AppColors.text)),
             ]),
             style: AppText.ui(12.5, FontWeight.w500, AppColors.text),
           ),
@@ -514,10 +576,12 @@ class _DetailRowState extends State<_DetailRow> with FrameSafeState {
 
 const _divider = Divider(height: 1, thickness: 1, indent: 18, endIndent: 18, color: AppColors.line);
 
-/// Where you appear: flag, country, place and ISP, with the public IP.
+/// Where you appear: flag, country, place and ISP, with the public IP and
+/// "Copy all" ([summary]).
 class _AddressCard extends StatelessWidget {
-  const _AddressCard({required this.info, required this.compact});
+  const _AddressCard({required this.info, required this.summary, required this.compact});
   final ConnectionInfo info;
+  final String summary;
   final bool compact;
 
   @override
@@ -531,21 +595,41 @@ class _AddressCard extends StatelessWidget {
         Row(
           children: [
             Flexible(
-              child: Text(info.country ?? 'Detecting…',
-                  overflow: TextOverflow.ellipsis,
-                  style: AppText.ui(compact ? 21 : 24, FontWeight.w700, AppColors.text, height: 1)),
+              child: _CopyableValue(
+                copy: info.country,
+                iconOnHover: true,
+                child: Text(info.country ?? 'Detecting…',
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.ui(compact ? 21 : 24, FontWeight.w700, AppColors.text, height: 1)),
+              ),
             ),
             if (info.countryCode != null) ...[const SizedBox(width: 8), CodeBadge(info.countryCode!)],
           ],
         ),
         const SizedBox(height: 6),
-        Text(place.isEmpty ? 'Resolving location…' : place,
-            style: AppText.ui(13, FontWeight.w400, AppColors.text2)),
+        _CopyableValue(
+          copy: place.isEmpty ? null : place,
+          iconOnHover: true,
+          child: Text(place.isEmpty ? 'Resolving location…' : place,
+              style: AppText.ui(13, FontWeight.w400, AppColors.text2)),
+        ),
         if (info.isp != null) ...[
           const SizedBox(height: 2),
-          Text(info.isp!, style: AppText.ui(12, FontWeight.w400, AppColors.text3)),
+          _CopyableValue(
+            copy: info.isp,
+            iconOnHover: true,
+            iconSize: 12,
+            child: Text(info.isp!, style: AppText.ui(12, FontWeight.w400, AppColors.text3)),
+          ),
         ],
       ],
+    );
+    final copyAll = AppButton(
+      label: 'Copy all',
+      icon: Icons.copy_all_rounded,
+      kind: AppButtonKind.outline,
+      height: 32,
+      onPressed: summary.isEmpty ? null : () => copyToClipboard(context, summary, label: 'connection details'),
     );
     final ip = _PublicIp(ip: info.ip, compact: compact);
     return AppCard(
@@ -567,7 +651,7 @@ class _AddressCard extends StatelessWidget {
                 const SizedBox(height: 14),
                 Container(height: 1, color: AppColors.line),
                 const SizedBox(height: 12),
-                ip,
+                Row(children: [Expanded(child: ip), const SizedBox(width: 10), copyAll]),
               ],
             )
           : Row(
@@ -576,7 +660,10 @@ class _AddressCard extends StatelessWidget {
                 const SizedBox(width: 20),
                 Expanded(child: who),
                 const SizedBox(width: 20),
-                ip,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [ip, const SizedBox(height: 10), copyAll],
+                ),
               ],
             ),
     );
@@ -584,45 +671,25 @@ class _AddressCard extends StatelessWidget {
 }
 
 /// The public IP, large, copied on click.
-class _PublicIp extends StatefulWidget {
+class _PublicIp extends StatelessWidget {
   const _PublicIp({required this.ip, required this.compact});
   final String? ip;
   final bool compact;
 
   @override
-  State<_PublicIp> createState() => _PublicIpState();
-}
-
-class _PublicIpState extends State<_PublicIp> with FrameSafeState {
-  bool _hover = false;
-
-  @override
   Widget build(BuildContext context) {
-    final ip = widget.ip;
-    final value = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(ip ?? '—', style: AppText.mono(widget.compact ? 18 : 20, FontWeight.w700, AppColors.text)),
-        if (ip != null) ...[
-          const SizedBox(width: 8),
-          Icon(Icons.copy_rounded, size: 15, color: _hover ? AppColors.accent : AppColors.text3),
-        ],
-      ],
-    );
+    final ip = this.ip;
+    final text = Text(ip ?? '—', style: AppText.mono(compact ? 18 : 20, FontWeight.w700, AppColors.text));
     final tappable = ip == null
-        ? value
-        : Tooltip(
-            message: 'Copy $ip',
-            waitDuration: const Duration(milliseconds: 600),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(8),
-              onTap: () => copyToClipboard(context, ip),
-              onHover: (h) => setStateSoon(() => _hover = h),
-              hoverColor: AppColors.card2,
-              child: Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3), child: value),
-            ),
+        ? text
+        : _CopyableValue(
+            copy: ip,
+            iconSize: 15,
+            gap: 8,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            child: text,
           );
-    if (widget.compact) {
+    if (compact) {
       return Row(
         children: [
           const Overline('Public IP'),
@@ -642,6 +709,62 @@ class _PublicIpState extends State<_PublicIp> with FrameSafeState {
   }
 }
 
+/// [child] (a value's text) that copies [copy] on click, with a copy icon
+/// that brightens on hover. With [iconOnHover] the icon only shows on hover
+/// (its space is kept, so nothing moves); touch screens still copy on tap.
+/// Without [copy] (value unknown) it is just [child].
+class _CopyableValue extends StatefulWidget {
+  const _CopyableValue({
+    required this.copy,
+    required this.child,
+    this.iconSize = 13,
+    this.gap = 6,
+    this.iconOnHover = false,
+    this.padding = EdgeInsets.zero,
+  });
+  final String? copy;
+  final Widget child;
+  final double iconSize;
+  final double gap;
+  final bool iconOnHover;
+  final EdgeInsets padding;
+
+  @override
+  State<_CopyableValue> createState() => _CopyableValueState();
+}
+
+class _CopyableValueState extends State<_CopyableValue> with FrameSafeState {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final copy = widget.copy;
+    if (copy == null) return widget.child;
+    final icon = Icon(Icons.copy_rounded, size: widget.iconSize, color: _hover ? AppColors.accent : AppColors.text3);
+    return Tooltip(
+      message: 'Copy $copy',
+      waitDuration: const Duration(milliseconds: 600),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => copyToClipboard(context, copy),
+        onHover: (h) => setStateSoon(() => _hover = h),
+        hoverColor: AppColors.card2,
+        child: Padding(
+          padding: widget.padding,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(child: widget.child),
+              SizedBox(width: widget.gap),
+              widget.iconOnHover ? Opacity(opacity: _hover ? 1 : 0, child: icon) : icon,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _LocationCard extends StatelessWidget {
   const _LocationCard({required this.info});
   final ConnectionInfo info;
@@ -652,11 +775,15 @@ class _LocationCard extends StatelessWidget {
       _DetailRow(
         title: 'Country',
         value: info.country ?? '—',
+        copy: info.country,
         leading: CountryFlagTile(countryCode: info.countryCode, size: 16, width: 22, iconSize: 14, radius: 3),
       ),
-      _DetailRow(title: 'Region', value: info.region ?? '—', leading: _rowIcon(Icons.map_outlined)),
-      _DetailRow(title: 'City', value: info.city ?? '—', leading: _rowIcon(Icons.location_city_outlined)),
-      _DetailRow(title: 'Network', value: info.isp ?? '—', leading: _rowIcon(Icons.business_outlined)),
+      _DetailRow(
+          title: 'Region', value: info.region ?? '—', copy: info.region, leading: _rowIcon(Icons.map_outlined)),
+      _DetailRow(
+          title: 'City', value: info.city ?? '—', copy: info.city, leading: _rowIcon(Icons.location_city_outlined)),
+      _DetailRow(
+          title: 'Network', value: info.isp ?? '—', copy: info.isp, leading: _rowIcon(Icons.business_outlined)),
     ];
     return AppCard(
       padding: EdgeInsets.zero,
