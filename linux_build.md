@@ -10,6 +10,7 @@ Make sure you have:
 
 * Flutter installed and working with desktop support (`flutter doctor`)
 * `dpkg-deb`, `dpkg-shlibdeps` (package `dpkg-dev`), `cmake`, `make`, `gcc`, and `glib` installed on Ubuntu
+* `libogg0` and `libopus0` (the microphone check uses them)
 * Your Flutter app is already working on Linux (`flutter run -d linux`)
 
 ---

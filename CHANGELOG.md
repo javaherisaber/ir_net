@@ -1,4 +1,5 @@
 # Unreleased
+- [linux] fix the microphone and speaker check not working in the .deb: the audio libraries it needs weren't packaged, or needed a newer Linux
 - [all] fix VPN sharing not finding the sharing device when a broadcast can't go out (for example on mobile data or on some Macs): the device's known address still answers
 - [windows][macOS][linux][android] install updates from the update banner with one click: IRNet downloads this platform's installer from the GitHub release, with progress and a cancel, checks its SHA-256 (or size) and starts it. Windows installs silently and restarts IRNet, macOS opens the disk image, Linux opens the .deb in the package installer and Android opens the system installer. "Release page" stays as a link, and iOS, the web and releases without a matching file keep only the link (#11)
 - [windows][macOS][linux][android][iOS] add an "Assess connection" button to Network quality: it checks your monitored sites 10 times, measures ping, jitter and loss, runs a speed test, then rates the connection out of 10 (Excellent to Bad) with a breakdown of each part. You can cancel it at any time (#7)

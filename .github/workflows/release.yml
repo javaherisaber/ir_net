@@ -148,15 +148,17 @@ jobs:
       - uses: actions/checkout@v4
 
       # Flutter's Linux toolchain, plus dpkg-dev (dpkg-shlibdeps in
-      # build_linux.sh), ayatana-appindicator (system_tray's tray icon) and
-      # libcurl (Sentry's crashpad backend). jni's libdartjni needs a JDK,
-      # which the runner has (JAVA_HOME).
+      # build_linux.sh), ayatana-appindicator (system_tray's tray icon),
+      # libcurl (Sentry's crashpad backend), and libogg0 and libopus0
+      # (flutter_recorder uses the system's, so dpkg-shlibdeps must find them).
+      # jni's libdartjni needs a JDK, which the runner has (JAVA_HOME).
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
-            dpkg-dev libayatana-appindicator3-dev libcurl4-openssl-dev
+            dpkg-dev libayatana-appindicator3-dev libcurl4-openssl-dev \
+            libogg0 libopus0
 
       - uses: subosito/flutter-action@v2
         with:

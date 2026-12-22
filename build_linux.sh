@@ -126,14 +126,15 @@ if [[ -z "$SHLIB_DEPENDS" ]]; then
 fi
 rm -rf "$SHLIBDEPS_DIR"
 
-# Loaded or run at runtime, so not visible to dpkg-shlibdeps: SQLite (FFI), ss and ps (data usage)
+# Loaded or run at runtime, so not visible to dpkg-shlibdeps: SQLite (FFI), ALSA (miniaudio),
+# ss and ps (data usage)
 cat > "$PKG_DIR/DEBIAN/control" << EOF
 Package: ir-net
 Version: $VERSION
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: $SHLIB_DEPENDS, libsqlite3-0, iproute2, procps
+Depends: $SHLIB_DEPENDS, libsqlite3-0, libasound2t64 | libasound2, iproute2, procps
 Maintainer: $MAINTAINER_NAME <$MAINTAINER_EMAIL>
 Description: IRNet – A Flutter desktop app for Linux.
  IRNet is a tool to show network connection details.

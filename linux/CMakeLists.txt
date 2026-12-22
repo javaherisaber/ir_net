@@ -88,9 +88,23 @@ set_target_properties(${BINARY_NAME}
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/intermediates_do_not_run"
 )
 
+# Audio plugins (call quality's speaker and microphone check): the app plays WAV
+# and records raw samples through miniaudio, which loads ALSA itself at runtime.
+# - SoLoud's own ALSA backend is never used, and doesn't link libasound.
+# - SoLoud's FLAC, Vorbis, Ogg and Opus libraries aren't bundled by the plugin,
+#   so it couldn't load on another machine: build it without them.
+set(SOLOUD_BACKEND_ALSA OFF CACHE BOOL "ALSA backend" FORCE)
+set(ENV{NO_OPUS_OGG_LIBS} 1)
+
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)
+
+# flutter_recorder's prebuilt libopus needs glibc 2.43, newer than the distros
+# the .deb supports. Use the system's libogg0 and libopus0 instead: leave the
+# prebuilt ones out of the bundle, and don't look for them in the pub cache.
+list(FILTER PLUGIN_BUNDLED_LIBRARIES EXCLUDE REGEX "/lib(ogg|opus)\\.so$")
+set_target_properties(flutter_recorder PROPERTIES SKIP_BUILD_RPATH TRUE)
 
 
 # === Installation ===
