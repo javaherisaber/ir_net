@@ -223,12 +223,39 @@ jobs:
       # key. A debug-signed APK can't update an installed IRNet.
       - id: signing
         name: Restore the release keystore
+        env:
+          # The certificate of the published APKs (public, it's in every APK).
+          RELEASE_CERT_SHA256: 0F:5E:84:07:DB:D6:50:7A:9A:87:D6:DA:2D:D7:C6:C2:48:B6:E8:DC:81:87:49:C2:07:5C:5A:15:38:4B:22:A1
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] \
              && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode --ignore-garbage > android/app/release.jks
             if [ ! -s android/app/release.jks ]; then
               echo "::error::ANDROID_KEYSTORE_BASE64 doesn't decode to a keystore"
+              exit 1
+            fi
+            # Check the key now: the build only reads it at the very end.
+            keystore=(-keystore android/app/release.jks -storepass:env ANDROID_KEYSTORE_PASSWORD)
+            if ! out=$(keytool -list "${keystore[@]}" 2>&1); then
+              case "$out" in
+                *"password was incorrect"*) echo "::error::ANDROID_KEYSTORE_PASSWORD is wrong for this keystore" ;;
+                *) echo "::error::ANDROID_KEYSTORE_BASE64 is damaged or cut off (it decodes to $(wc -c < android/app/release.jks) bytes). Encode the whole keystore again." ;;
+              esac
+              exit 1
+            fi
+            if ! cert=$(keytool -list -v "${keystore[@]}" -alias "$ANDROID_KEY_ALIAS" 2>&1); then
+              echo "::error::ANDROID_KEY_ALIAS isn't in this keystore"
+              exit 1
+            fi
+            # PKCS12 has one password for both, and keytool falls back to it.
+            if { grep -qi "^Keystore type: PKCS12" <<< "$out" && [ "$ANDROID_KEY_PASSWORD" != "$ANDROID_KEYSTORE_PASSWORD" ]; } \
+               || ! keytool -certreq "${keystore[@]}" -alias "$ANDROID_KEY_ALIAS" \
+                 -keypass:env ANDROID_KEY_PASSWORD > /dev/null 2>&1; then
+              echo "::error::ANDROID_KEY_PASSWORD is wrong for this key"
+              exit 1
+            fi
+            if ! grep -qF "$RELEASE_CERT_SHA256" <<< "$cert"; then
+              echo "::error::This isn't the key the published APKs are signed with, so the APK couldn't update an installed IRNet"
               exit 1
             fi
             # key.properties is a Java .properties file: a backslash starts an
