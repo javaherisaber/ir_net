@@ -1,24 +1,31 @@
-# Unreleased
-- [linux] fix the microphone and speaker check not working in the .deb: the audio libraries it needs weren't packaged, or needed a newer Linux
-- [all] fix VPN sharing not finding the sharing device when a broadcast can't go out (for example on mobile data or on some Macs): the device's known address still answers
-- [windows][macOS][linux][android] install updates from the update banner with one click: IRNet downloads this platform's installer from the GitHub release, with progress and a cancel, checks its SHA-256 (or size) and starts it. Windows installs silently and restarts IRNet, macOS opens the disk image, Linux opens the .deb in the package installer and Android opens the system installer. "Release page" stays as a link, and iOS, the web and releases without a matching file keep only the link (#11)
+# 2.5.0
+- [windows][macOS][linux][android] share your VPN with your other devices from the new Share tab: they go online through this device over the same Wi-Fi or network, or over a hotspot IRNet can turn on for you on Android. In IRNet on the other device, scan the QR code or type the 6-digit code; devices without IRNet, iPhones included, use the WireGuard app. You choose whether they go offline or stay online when your VPN is off
+- [windows][macOS][linux][android] "Only these apps use the VPN": the apps you choose go through the VPN and everything else uses your normal connection
 - [windows][macOS][linux][android][iOS] add an "Assess connection" button to Network quality: it checks your monitored sites 10 times, measures ping, jitter and loss, runs a speed test, then rates the connection out of 10 (Excellent to Bad) with a breakdown of each part. You can cancel it at any time (#7)
+- [windows][macOS][linux][android] install updates from the update banner with one click: IRNet downloads this platform's installer from the GitHub release, with progress and a cancel, checks its SHA-256 (or size) and starts it. Windows installs silently and restarts IRNet, macOS opens the disk image, Linux opens the .deb in the package installer and Android opens the system installer. "Release page" stays as a link, and iOS, the web and releases without a matching file keep only the link (#11)
 - [windows][macOS][linux][android] Network quality: the History card sums up the outages in the selected range: how many, the time down, the longest drop and the hop that most often broke
 - [windows][macOS][linux] add a System network settings card to Connection that opens the system's own screens: network adapters, Wi-Fi, VPN, proxy, firewall and more (on Linux, only the tools that are installed and work on your desktop)
 - [all] click any connection stat to copy it: Country, Region, City and Network on Connection details, and the IP, DNS, country, place and ISP on the Home "Connected from" tile. "Copy all" copies all the connection stats as lines of text (#10)
 - [all] when ip-api.com is down, rate-limited or blocked, the country and location now come from geojs.io, then ipwho.is, so the flag, tray icon, VPN state and quality server grouping keep working. An unreachable ipify no longer blanks the location
 - [web] the location lookup now works when the app is served over HTTPS (ip-api.com is plain HTTP only, so the HTTPS services are used)
+- [windows][macOS][linux][android] fix your real IP showing for a few seconds when you changed a VPN setting (apps that skip the VPN, only these apps, rules, bypass LAN, fragment, the mode) or switched servers while connected: the VPN now stays up until the new settings are in use, and goes on as before when they don't work
+- [android] fix the VPN staying on "Reconnecting…" while traffic went direct after Android stopped its process: IRNet now restarts it and says why
+- [android] fix a working VPN showing "The VPN isn't answering" and reconnecting after you switched configs or restarted the app
+- [android] fix the VPN disconnected alert staying in the notifications once the VPN is back
+- [windows][macOS][linux][android] fix a VPN setting changed while connecting not being used until the next connect
+- [android] fix the Quick Settings tile connecting with settings you had changed since
+- [windows] fix Tunnel mode and the kill switch failing with "The tunnel task did not answer"
+- [all] fix Connection showing an old IP, country and ISP after you went offline or switched the VPN or network
 - [windows][macOS][linux] fix one slow or timed-out check on a busy line turning the tray icon to "Network error": it now shows only after two failures in a row, when the network quality monitor also sees nothing get through, and the country icon comes back as soon as a check gets through (#3)
 - [all] stop pinging Google every 5 s after a failed check: on desktops the rechecks back off to every 20 s and stop once a check gets through or the network is gone. Phones and the web don't recheck
+- [windows] fix the tray icon missing when IRNet starts before the taskbar or Explorer restarts
 - [all] Site leaks: fix removing every site leaving a blank site behind that couldn't be removed and flagged a leak in the tray (#9)
 - [all] Site leaks: an entry with ";" in it is refused instead of being saved as several sites, and removing a site no longer opens the next site's Details
 - [all] Site leaks: removing a failed site clears "Leaked" from the tray right away, the other sites keep their results, and a new site is checked as soon as it's added
 - [all] Site leaks checks a failed site once more right after a network or VPN switch before calling it unreachable, so switching no longer flags a false leak
-- [windows][macOS][linux][android] fix your real IP showing for a few seconds when you changed a VPN setting (apps that skip the VPN, only these apps, rules, bypass LAN, fragment, the mode) or switched servers while connected: the VPN now stays up until the new settings are in use, and goes on as before when they don't work
-- [windows][macOS][linux][android] fix a VPN setting changed while connecting not being used until the next connect
-- [windows][macOS][linux][android] fix apps from "Apps that skip the VPN" still skipping it in "Only these apps" mode before any were chosen
-- [android] fix the Quick Settings tile connecting with settings you had changed since
-- [windows] fix Tunnel mode and the kill switch failing with "The tunnel task did not answer"
+- [linux] fix the microphone and speaker check not working in the .deb: the audio libraries it needs weren't packaged, or needed a newer Linux
+- [windows] a refused connection now says so in Site leaks, Services and the speed test instead of "Connection failed"
+- [all] fix crashes when the network drops or changes during a check
 
 # 2.4.0
 - [all] Connection shield no longer reads your device's location: it only checks whether location services are on, and the "Use device location" option is gone
