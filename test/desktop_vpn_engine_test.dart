@@ -227,9 +227,11 @@ void main() {
             expect(set.where((r) => !r.contains(':')).any((r) => _inside(ip, r)), isTrue, reason: '$ip in $set');
           }
         }
-        // IPv6 in both, or it would leave beside the tunnel.
-        expect(routes(first).any((r) => r.contains(':')), isTrue);
-        expect(routes(second).where((r) => r.contains(':')), isNotEmpty);
+        // IPv6 in both, or blocked in both, or it would leave beside the tunnel.
+        for (final t in [first, second]) {
+          expect(routes(t).any((r) => r.contains(':')), os != 'windows');
+          if (os == 'windows') expect(t['autoSystemWfpBlockLeak'], contains('[::/0]:allexceptlan'));
+        }
       });
     }
 

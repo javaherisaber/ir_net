@@ -1,5 +1,6 @@
 # Unreleased
 - [windows][macOS][linux][android] add "Iranian extra rules" to the VPN's settings: about 62,000 Iranian websites, every .ir address and 1,700 Iranian IP ranges skip the VPN, with nothing to download
+- [windows] fix the VPN showing as connected in Tunnel mode while many sites and apps didn't load, when the server has no IPv6: the tunnel now uses IPv4 only, and IPv6 can't leave outside it
 
 # 2.5.0
 - [windows][macOS][linux][android] share your VPN with your other devices from the new Share tab: they go online through this device over the same Wi-Fi or network, or over a hotspot IRNet can turn on for you on Android. In IRNet on the other device, scan the QR code or type the 6-digit code; devices without IRNet, iPhones included, use the WireGuard app. You choose whether they go offline or stay online when your VPN is off

@@ -455,6 +455,13 @@ class XrayConfigBuilder {
   /// the DNS servers and WFP filters keep DNS from leaking past it; on Linux
   /// with systemd-resolved ([linuxResolved]) the resolver is pointed at the
   /// TUN; on macOS the helper script sets the services' DNS servers.
+  ///
+  /// Windows tunnels carry IPv4 only. Many servers have no IPv6, and an app
+  /// can't tell: the TUN itself accepts its IPv6 connection, so it never falls
+  /// back to IPv4, and every site with an IPv6 address stays unreachable
+  /// behind a VPN that looks connected. So the TUN takes no IPv6 route
+  /// ([tunRoutes]), its DNS gives out no IPv6 addresses, and the WFP filters
+  /// keep IPv6 from leaving beside it ([windowsLeakFilters]).
   static Map<String, dynamic> tunnel(
     V2rayProfile p, {
     required int httpPort,
@@ -505,7 +512,7 @@ class XrayConfigBuilder {
             'gateway': slot == TunnelSlot.first ? tunGateway : tunGateway2,
             'autoSystemRoutingTable': tunRoutes(os, slot),
             if (os == 'windows') 'dns': tunDnsServers,
-            if (os == 'windows') 'autoSystemWfpBlockLeak': ['dns', 'misconfigtun'],
+            if (os == 'windows') 'autoSystemWfpBlockLeak': windowsLeakFilters,
             if (os == 'linux' && linuxResolved) 'autoSystemDnsToGateway': true,
           },
           'sniffing': {
@@ -541,7 +548,13 @@ class XrayConfigBuilder {
       'routing': _routing(routing, rules, proxies.balanced),
       if (proxies.balanced) 'observatory': _observatory,
       'dns': {
-        'servers': dnsServers,
+        // Per server, not for all of "dns": that would hide the pinned
+        // address of a VPN server that only has an IPv6 one as well.
+        'servers': os == 'windows'
+            ? [
+                for (final s in dnsServers) {'address': s, 'queryStrategy': 'UseIPv4'}
+              ]
+            : dnsServers,
         if (proxies.balanced) 'tag': 'dns-internal',
         if (hosts.isNotEmpty) 'hosts': hosts,
       },
@@ -685,8 +698,9 @@ class XrayConfigBuilder {
 
   /// The routes that bring everything into the TUN. Two tunnels that overlap
   /// must not share one (the second would fail to add it), and the one with
-  /// the smaller networks gets the traffic. Either set covers everything, so
-  /// no packet finds another way out whichever of them stops.
+  /// the smaller networks gets the traffic. Either set covers everything (on
+  /// Windows all of IPv4, see [windowsLeakFilters]), so no packet finds
+  /// another way out whichever of them stops.
   ///
   /// Xray picks the interface for its own connections from the default
   /// routes. Linux tunnels have none in either slot, so that a new core
@@ -713,10 +727,15 @@ class XrayConfigBuilder {
           '800::/6', 'c00::/6', '1000::/5', '1800::/5', '2000::/4', '3000::/4',
           '4000::/3', '6000::/3', '8000::/2', 'c000::/2',
         ],
-      'windows' when !first => halves,
+      'windows' => first ? const ['0.0.0.0/0'] : const ['0.0.0.0/1', '128.0.0.0/1'],
       _ => const ['0.0.0.0/0', '::/0'],
     };
   }
+
+  /// What the Windows tunnel's WFP filters keep from leaving beside it: DNS,
+  /// and all IPv6, which has no route into it, except on the local network
+  /// (printers, file shares). Apps get an error at once and use IPv4.
+  static const windowsLeakFilters = ['dns', '[::/0]:allexceptlan'];
 
   /// System DNS servers while tunnelled; they sit behind the TUN's routes, so
   /// their queries reach Xray's DNS rather than the network.

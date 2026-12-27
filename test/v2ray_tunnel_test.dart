@@ -174,7 +174,7 @@ void main() {
       final win = (XrayConfigBuilder.tunnel(profile, httpPort: 1, os: 'windows')['inbounds'] as List).first['settings'];
       expect(win['name'], 'IRNet');
       expect(win['dns'], ['1.1.1.1', '8.8.8.8']);
-      expect(win['autoSystemWfpBlockLeak'], ['dns', 'misconfigtun']);
+      expect(win['autoSystemWfpBlockLeak'], ['dns', '[::/0]:allexceptlan']);
 
       final linux = XrayConfigBuilder.tunnel(profile, httpPort: 1, os: 'linux', linuxResolved: true);
       expect((linux['inbounds'] as List).first['settings']['autoSystemDnsToGateway'], isTrue);
@@ -184,6 +184,42 @@ void main() {
       expect((bare['inbounds'] as List).first['settings'].containsKey('autoSystemDnsToGateway'), isFalse);
       expect((bare['inbounds'] as List).first['sniffing']['routeOnly'], isFalse,
           reason: 'DNS may be poisoned here, so the proxy gets the sniffed name');
+    });
+  });
+
+  group('a server without IPv6 (Windows)', () {
+    for (final slot in TunnelSlot.values) {
+      test('${slot.name} slot: apps are never sent to IPv6, and none leaves beside the tunnel', () {
+        final c = XrayConfigBuilder.tunnel(profile, httpPort: 1, os: 'windows', slot: slot);
+        final tun = (c['inbounds'] as List).first['settings'];
+        expect((tun['autoSystemRoutingTable'] as List).where((r) => '$r'.contains(':')), isEmpty,
+            reason: 'the TUN accepts any connection, so apps would never fall back to IPv4');
+        expect(tun['autoSystemWfpBlockLeak'], contains('[::/0]:allexceptlan'),
+            reason: 'without the route, IPv6 would leave outside the VPN');
+        expect(c['dns']['servers'], [
+          {'address': '1.1.1.1', 'queryStrategy': 'UseIPv4'},
+          {'address': '8.8.8.8', 'queryStrategy': 'UseIPv4'},
+        ]);
+      });
+    }
+
+    test('a VPN server that only has an IPv6 address is still found', () {
+      final c = XrayConfigBuilder.tunnel(profile, httpPort: 1, os: 'windows', hosts: {
+        'de1.example.com': ['2001:db8::10']
+      });
+      expect(c['dns'].containsKey('queryStrategy'), isFalse, reason: 'it would apply to the pinned hosts too');
+      expect(c['dns']['hosts'], {
+        'de1.example.com': ['2001:db8::10']
+      });
+    });
+
+    test('the other systems have no such filters, so they keep IPv6 in the tunnel', () {
+      for (final os in ['macos', 'linux']) {
+        final c = XrayConfigBuilder.tunnel(profile, httpPort: 1, os: os, linuxResolved: true);
+        final routes = (c['inbounds'] as List).first['settings']['autoSystemRoutingTable'] as List;
+        expect(routes.where((r) => '$r'.contains(':')), isNotEmpty);
+        expect(c['dns']['servers'], ['1.1.1.1', '8.8.8.8']);
+      }
     });
   });
 
