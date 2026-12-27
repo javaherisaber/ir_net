@@ -148,6 +148,7 @@ void main() {
         fragment: true,
         fragmentOptions: FragmentOptions(length: '10-20', delay: '1-2'),
         iranDirect: true,
+        iranExtra: true,
         bypassApps: ['org.telegram.messenger'],
         connectOnLaunch: true,
         autoReconnect: false,
@@ -158,6 +159,7 @@ void main() {
       expect(back.fragmentOptions.length, '10-20');
       expect(back.fragmentOptions.delay, '1-2');
       expect(back.iranDirect, isTrue);
+      expect(back.iranExtra, isTrue);
       expect(back.bypassApps, ['org.telegram.messenger']);
       expect(back.connectOnLaunch, isTrue);
       expect(back.autoReconnect, isFalse);
@@ -167,6 +169,7 @@ void main() {
       expect(old.autoReconnect, isTrue);
       expect(old.notify, isTrue);
       expect(old.fragment, isFalse);
+      expect(old.iranExtra, isFalse);
     });
   });
 

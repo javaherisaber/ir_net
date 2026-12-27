@@ -14,6 +14,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ir_net/main.dart';
+import 'package:ir_net/ui/components.dart';
 import 'package:ir_net/ui/theme.dart';
 import 'package:ir_net/ui/vpn_widgets.dart';
 import 'package:ir_net/v2ray/app_list.dart';
@@ -369,10 +370,28 @@ void main() {
       'Reconnect automatically',
       'Notifications',
       'Iranian sites go direct',
+      'Iranian extra rules (domains, IPs)',
       'Apps that skip the VPN',
       'Fragment (anti-filtering)',
     ]) {
       expect(find.text(title), findsOneWidget, reason: title);
+    }
+    final extra = find.ancestor(of: find.text('Iranian extra rules (domains, IPs)'), matching: find.byType(AppCard));
+    final extraSwitch = find.descendant(of: extra, matching: find.byType(AppSwitch));
+    for (final on in [true, false]) {
+      // Not a tap: the VPN would take the change on in the test's fake time,
+      // and whatever comes next in real time would wait for it forever.
+      await tester.runAsync(() async {
+        tester.widget<AppSwitch>(extraSwitch).onChanged!(on);
+        for (var i = 0; i < 250 && bloc.v2ray.value.settings.iranExtra != on; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      });
+      await tester.pump();
+      await tester.pump();
+      expect(bloc.v2ray.value.settings.iranExtra, on);
+      expect(tester.widget<AppSwitch>(extraSwitch).value, on);
+      expect(bloc.v2ray.compiledRules.domains.contains('ext:iran-extra-geosite.dat:ir'), on);
     }
     await tester.tap(find.textContaining('Piece size 100-200 bytes'));
     await tester.pump();

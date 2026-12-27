@@ -105,6 +105,43 @@ class _IranCard extends StatelessWidget {
   }
 }
 
+/// The lists that come with IRNet (see IranExtraRules): the same, offline.
+class _IranExtraCard extends StatefulWidget {
+  const _IranExtraCard({required this.state, required this.compact});
+  final V2rayState state;
+  final bool compact;
+
+  @override
+  State<_IranExtraCard> createState() => _IranExtraCardState();
+}
+
+class _IranExtraCardState extends State<_IranExtraCard> {
+  bool _turningOn = false;
+
+  Future<void> _set(bool on) async {
+    setState(() => _turningOn = on);
+    final error = await bloc.v2ray.setIranExtra(on);
+    if (!mounted) return;
+    setState(() => _turningOn = false);
+    if (error != null) _toast(context, error);
+  }
+
+  @override
+  Widget build(BuildContext context) => AppCard(
+        padding: EdgeInsets.all(widget.compact ? 16 : 18),
+        child: _sectionTitle(
+          'Iranian extra rules (domains, IPs)',
+          subtitle: 'About 62,000 Iranian websites, every .ir address and 1,700 Iranian IP ranges skip the VPN. '
+              'The lists come with IRNet, so there\'s nothing to download. Use them with "Iranian sites go direct" or '
+              'without it.',
+          // Only until it's on: while the VPN then takes it on, the switch works.
+          trailing: _turningOn && !widget.state.settings.iranExtra
+              ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+              : AppSwitch(value: widget.state.settings.iranExtra, onChanged: _set),
+        ),
+      );
+}
+
 /// TLS handshake fragmentation.
 class _FragmentCard extends StatefulWidget {
   const _FragmentCard({required this.state, required this.compact});

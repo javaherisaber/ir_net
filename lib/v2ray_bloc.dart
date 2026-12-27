@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:path/path.dart' as p;
@@ -11,6 +12,7 @@ import 'package:rxdart/rxdart.dart';
 
 import 'v2ray/delay_tester.dart';
 import 'v2ray/geo_assets.dart';
+import 'v2ray/iran_extra_rules.dart';
 import 'utils/firebase.dart';
 import 'utils/notifier.dart';
 import 'v2ray/kill_switch.dart';
@@ -75,13 +77,15 @@ class V2rayBloc {
     Future<void> Function()? waitForNetwork,
     http.Client Function()? httpClient,
     ShareController? share,
+    Future<ByteData> Function(String asset)? loadAsset,
   })  : _store = store ?? V2rayStore(),
         _httpClientOverride = httpClient,
         _engineOverride = engine,
         _subscriptionClient = subscriptionClient,
         _killSwitchFactory = killSwitch ?? KillSwitch.forPlatform,
         _waitForNetwork = waitForNetwork ?? _defaultWaitForNetwork,
-        _shareOverride = share;
+        _shareOverride = share,
+        _loadAsset = loadAsset ?? rootBundle.load;
 
   final ShareController? _shareOverride;
   ShareController? _share;
@@ -98,6 +102,7 @@ class V2rayBloc {
   (bool, int?) _sharedVpn = (false, null);
 
   final V2rayStore _store;
+  final Future<ByteData> Function(String asset) _loadAsset;
   final VpnEngine? _engineOverride;
   final KillSwitch? Function() _killSwitchFactory;
   final Future<void> Function() _waitForNetwork;
@@ -1020,6 +1025,9 @@ class V2rayBloc {
     ));
     unawaited(_save());
     try {
+      // First, as it needs no network: once the kill switch lets that back on,
+      // every app is outside the VPN until it's up.
+      if (value.settings.iranExtra) await _refreshExtraFiles();
       // The kill switch has the network off: bring it back just to connect.
       if (value.networkCut) {
         await _restoreNetwork();
@@ -1200,6 +1208,7 @@ class V2rayBloc {
       s.bypassLan,
       s.rules,
       s.iranDirect,
+      if (s.iranExtra) 'iranExtra',
       s.fragment ? s.fragmentOptions.toJson() : null,
       s.appLists.skip,
       s.appLists.only,
@@ -1340,9 +1349,12 @@ class V2rayBloc {
     return _compiledUserRules;
   }
 
-  /// The user's rules, plus the Iran preset's when it is on.
-  CompiledRules get compiledRules => PassThroughRules.compile(
-      [...value.settings.rules, if (value.settings.iranDirect) ...iranRuleLines], value.assets);
+  /// The user's rules, plus those of the Iran lists that are on.
+  CompiledRules get compiledRules => PassThroughRules.compile([
+        ...value.settings.rules,
+        if (value.settings.iranDirect) ...iranRuleLines,
+        if (value.settings.iranExtra) ...IranExtraRules.ruleLines,
+      ], value.assets);
 
   Future<void> _updateSettings(V2raySettings settings, {bool reconnect = false}) async {
     _emit(value.copyWith(settings: settings));
@@ -1519,6 +1531,57 @@ class V2rayBloc {
     throw 'from GitHub and jsDelivr ($lastError)';
   }
 
+  // ───────────────────────────── Iranian extra rules ─────────────────────────────
+
+  bool get extraRulesPresent => IranExtraRules.files.every((f) => value.assets.any((a) => a.fileName == f));
+
+  /// The files hold the list this version of IRNet comes with.
+  bool _extraFilesChecked = false;
+
+  /// Turns the Iranian extra rules on or off. Returns an error message, or null.
+  Future<String?> setIranExtra(bool on) async {
+    if (on) {
+      try {
+        await _writeExtraFiles();
+      } catch (e) {
+        return e is FormatException ? e.message : 'Couldn\'t set up the Iranian extra rules: $e';
+      }
+    }
+    await _updateSettings(value.settings.copyWith(iranExtra: on), reconnect: true);
+    return null;
+  }
+
+  /// Writes the extra rules' .dat files where they're missing or hold another
+  /// version's lists.
+  Future<void> _writeExtraFiles() async {
+    if (_extraFilesChecked && extraRulesPresent) return;
+    final dir = await engine.assetDirectory();
+    if (dir == null) throw const FormatException('Geo files aren\'t supported on this platform');
+    Future<Uint8List> read(String asset) async => Uint8List.sublistView(await _loadAsset(asset));
+    final files = await compute(buildExtraFiles, (
+      ips: await read(IranExtraRules.ipsAsset),
+      domains: await read(IranExtraRules.domainsAsset),
+    ));
+    for (final MapEntry(key: name, value: bytes) in files.entries) {
+      final file = File(p.join(dir.path, name));
+      final current = value.assets.any((a) => a.fileName == name) &&
+          await file.exists() &&
+          listEquals(await file.readAsBytes(), bytes);
+      if (!current) await _storeGeoAsset(name, bytes, requireTag: IranExtraRules.tag);
+    }
+    _extraFilesChecked = true;
+  }
+
+  /// Before connecting: an update of IRNet may have brought a newer list. The
+  /// files from before still work if this fails.
+  Future<void> _refreshExtraFiles() async {
+    try {
+      await _writeExtraFiles();
+    } catch (e) {
+      debugPrint('V2Ray: refreshing the Iranian extra rules failed: $e');
+    }
+  }
+
   CompiledRules get _compiledUserRules => PassThroughRules.compile(value.settings.rules, value.assets);
 
   Future<void> addRule(String rule) async {
@@ -1550,7 +1613,18 @@ class V2rayBloc {
     // Xray's built-in prefixes expect these exact names for these kinds.
     if (name == 'geoip.dat' && info.kind == GeoKind.site) name = 'geosite.dat';
     if (name == 'geosite.dat' && info.kind == GeoKind.ip) name = 'geoip.dat';
-    await File(p.join(dir.path, name)).writeAsBytes(bytes, flush: true);
+    // Beside the old file, then over it: a write that fails leaves the old one
+    // whole. Not a .dat name, which the tunnel helpers would copy.
+    final fresh = File(p.join(dir.path, '$name.new'));
+    try {
+      await fresh.writeAsBytes(bytes, flush: true);
+      await fresh.rename(p.join(dir.path, name));
+    } catch (_) {
+      try {
+        await fresh.delete();
+      } catch (_) {}
+      rethrow;
+    }
     final asset = GeoAsset(
       fileName: name,
       kind: info.kind,
@@ -1577,6 +1651,9 @@ class V2rayBloc {
     // The Iran preset can't work without its files.
     if (iranFiles.containsKey(fileName) && value.settings.iranDirect) {
       _emit(value.copyWith(settings: value.settings.copyWith(iranDirect: false)));
+    }
+    if (IranExtraRules.files.contains(fileName) && value.settings.iranExtra) {
+      _emit(value.copyWith(settings: value.settings.copyWith(iranExtra: false)));
     }
     await _save();
     // Rules that used it now drop out; apply that.

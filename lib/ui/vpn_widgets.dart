@@ -10,6 +10,7 @@ import 'package:ir_net/main.dart';
 import 'package:ir_net/utils/file_delivery.dart';
 import 'package:ir_net/utils/firebase.dart';
 import 'package:ir_net/v2ray/app_list.dart';
+import 'package:ir_net/v2ray/iran_extra_rules.dart';
 import 'package:ir_net/v2ray/qr_image.dart';
 import 'package:ir_net/v2ray/routing_rules.dart';
 import 'package:ir_net/v2ray/share/share_controller.dart';
@@ -1577,6 +1578,8 @@ class _VpnRoutingViewState extends State<VpnRoutingView> {
         const SizedBox(height: 12),
         _IranCard(state: s, compact: widget.compact),
         const SizedBox(height: 12),
+        _IranExtraCard(state: s, compact: widget.compact),
+        const SizedBox(height: 12),
         AppCard(
           padding: pad,
           child: _sectionTitle(
@@ -2072,12 +2075,18 @@ class _GeoAssetRow extends StatelessWidget {
                       r.toLowerCase().contains(asset.fileName) ||
                       (asset.fileName == 'geoip.dat' && r.toLowerCase().startsWith('geoip:')) ||
                       (asset.fileName == 'geosite.dat' && r.toLowerCase().startsWith('geosite:')));
+                  final builtIn = IranExtraRules.files.contains(asset.fileName);
                   final ok = await _confirm(
                       context,
                       'Remove ${asset.fileName}?',
-                      used
-                          ? 'Rules that use it will be skipped until you import it again.'
-                          : 'You can import it again later.');
+                      [
+                        if (builtIn && state.settings.iranExtra) 'This turns off "Iranian extra rules".',
+                        if (used) 'Rules that use it will be skipped until ${builtIn ? 'it\'s back' : 'you import it again'}.',
+                        if (builtIn)
+                          'Turning on "Iranian extra rules" brings the file back.'
+                        else if (!used)
+                          'You can import it again later.',
+                      ].join(' '));
                   if (ok) await bloc.v2ray.removeGeoAsset(asset.fileName);
                 },
               ),

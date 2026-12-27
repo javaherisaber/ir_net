@@ -118,6 +118,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/
+    # The Iranian extra rules (lib/v2ray/iran_extra_rules.dart).
+    - assets/iran_extra/
     # Static Space Grotesk weights for the PDF report (PDFs can't use the
     # variable font's weight axis).
     - assets/fonts/pdf/

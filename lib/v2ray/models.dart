@@ -447,6 +447,7 @@ class V2raySettings {
     this.fragment = false,
     this.fragmentOptions = FragmentOptions.defaults,
     this.iranDirect = false,
+    this.iranExtra = false,
     this.bypassApps = const [],
     this.appsOnly = false,
     this.onlyApps = const [],
@@ -473,6 +474,10 @@ class V2raySettings {
 
   /// Iranian sites and IPs go direct (curated Iran rule files).
   final bool iranDirect;
+
+  /// The same for the lists that come with IRNet (see IranExtraRules), with or
+  /// without the downloaded ones.
+  final bool iranExtra;
 
   /// Apps that skip the VPN: package names on Android, process names, paths
   /// or folders ("/Applications/Telegram.app/") on desktop.
@@ -510,6 +515,7 @@ class V2raySettings {
     bool? fragment,
     FragmentOptions? fragmentOptions,
     bool? iranDirect,
+    bool? iranExtra,
     List<String>? bypassApps,
     bool? appsOnly,
     List<String>? onlyApps,
@@ -525,6 +531,7 @@ class V2raySettings {
         fragment: fragment ?? this.fragment,
         fragmentOptions: fragmentOptions ?? this.fragmentOptions,
         iranDirect: iranDirect ?? this.iranDirect,
+        iranExtra: iranExtra ?? this.iranExtra,
         bypassApps: bypassApps ?? this.bypassApps,
         appsOnly: appsOnly ?? this.appsOnly,
         onlyApps: onlyApps ?? this.onlyApps,
@@ -541,6 +548,7 @@ class V2raySettings {
         'fragment': fragment,
         'fragmentOptions': fragmentOptions.toJson(),
         'iranDirect': iranDirect,
+        'iranExtra': iranExtra,
         'bypassApps': bypassApps,
         'appsOnly': appsOnly,
         'onlyApps': onlyApps,
@@ -559,6 +567,7 @@ class V2raySettings {
             ? FragmentOptions.fromJson((json['fragmentOptions'] as Map).cast<String, dynamic>())
             : FragmentOptions.defaults,
         iranDirect: json['iranDirect'] as bool? ?? false,
+        iranExtra: json['iranExtra'] as bool? ?? false,
         bypassApps: (json['bypassApps'] as List?)?.whereType<String>().toList() ?? const [],
         appsOnly: json['appsOnly'] as bool? ?? false,
         onlyApps: (json['onlyApps'] as List?)?.whereType<String>().toList() ?? const [],
