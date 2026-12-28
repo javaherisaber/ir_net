@@ -396,7 +396,7 @@ function check(c) {
   var outbounds = c.outbounds || [];
   for (var j = 0; j < outbounds.length; j++) {
     var ob = outbounds[j];
-    if (['vless', 'vmess', 'trojan', 'wireguard', 'freedom', 'blackhole', 'dns'].indexOf(ob.protocol) < 0) {
+    if (['vless', 'vmess', 'trojan', 'wireguard', 'freedom', 'blackhole', 'dns', 'loopback'].indexOf(ob.protocol) < 0) {
       return 'outbound "' + ob.protocol + '"';
     }
     var net = ob.streamSettings && ob.streamSettings.network;

@@ -106,6 +106,7 @@ class ConnectOptions {
     this.bypassApps = const [],
     this.onlyApps = const [],
     this.shareEntry,
+    this.savedServers = const [],
   });
 
   final VpnMode mode;
@@ -125,6 +126,10 @@ class ConnectOptions {
   /// VPN sharing's loopback entry for the share core (lib/v2ray/share), once
   /// sharing was set up.
   final ShareEntry? shareEntry;
+
+  /// The addresses of every saved server, which a desktop tunnel's DNS
+  /// answers in full (see [XrayConfigBuilder.tunnel]).
+  final List<String> savedServers;
 }
 
 class EngineSession {
@@ -189,6 +194,12 @@ abstract class VpnEngine {
   /// throws [VpnChangeFailed]. Any other [VpnException] leaves it off.
   Future<EngineSession> connect(List<V2rayProfile> profiles, ConnectOptions options);
 
+  /// The setup a [connect] in [mode] would stop for to ask for the user's
+  /// password: with the kill switch, nothing may use the network while that
+  /// prompt waits. Throws [VpnException]. macOS only so far: Linux and Windows
+  /// still ask during [connect].
+  Future<void> prepare(VpnMode mode);
+
   /// Ends a [connect] that still waits for the VPN to come up (Android): it
   /// throws [VpnCancelled] at once. Nothing otherwise.
   void cancelConnect();
@@ -238,6 +249,9 @@ class UnsupportedVpnEngine implements VpnEngine {
       Future.error(VpnException(unsupportedReason));
 
   @override
+  Future<void> prepare(VpnMode mode) async {}
+
+  @override
   void cancelConnect() {}
 
   @override
@@ -274,6 +288,13 @@ class DesktopCores {
   Future<XrayInstance> local(String config, {required String assetDir}) =>
       ProcessXrayRunner(binary, assetDir: assetDir).start(config, label: 'vpn');
 
+  /// macOS: installs or updates the root helper [tunnel] uses (one prompt).
+  Future<void> prepareTunnel() async {
+    if (!Platform.isMacOS) return;
+    final helper = MacTunnelHelper();
+    if (!await helper.isReady(binary)) await helper.install(binary);
+  }
+
   /// [recovery] is what undoes it after a crash (DesktopVpnEngine.recover).
   Future<({XrayInstance instance, Map<String, dynamic> recovery})> tunnel(
     String config, {
@@ -297,9 +318,8 @@ class DesktopCores {
         );
     if (Platform.isMacOS) {
       // A root helper behind a sudoers rule for this user.
-      final helper = MacTunnelHelper();
-      if (!await helper.isReady(binary)) await helper.install(binary);
-      final instance = await helper.startCore(
+      await prepareTunnel();
+      final instance = await MacTunnelHelper().startCore(
           config: config, assetDir: assetDir, dnsServices: await MacSystemProxy().services(), slot: slot);
       return (instance: instance, recovery: <String, dynamic>{'macHelper': true});
     }
@@ -465,10 +485,23 @@ class DesktopVpnEngine implements VpnEngine {
     }
   }
 
+  @override
+  Future<void> prepare(VpnMode mode) async {
+    if (mode != VpnMode.tunnel || _binary == null) return;
+    try {
+      await _cores.prepareTunnel();
+    } on XrayStartException catch (e) {
+      throw VpnException(e.message);
+    }
+  }
+
   // ───────────────────────────── Proxy and Service mode ─────────────────────────────
 
   String _localConfig(List<V2rayProfile> profiles, ConnectOptions options,
-          {required int socks, required int http, required int? sharePort}) =>
+          {required int socks,
+          required int http,
+          required int? sharePort,
+          required Map<String, List<String>> wireGuardHosts}) =>
       XrayConfigBuilder.encode(XrayConfigBuilder.connection(profiles.first,
           socksPort: socks,
           httpPort: http,
@@ -478,7 +511,8 @@ class DesktopVpnEngine implements VpnEngine {
           fragment: options.fragment,
           bypassApps: options.bypassApps,
           onlyApps: _withSelf(options.onlyApps),
-          shareEntry: _entryAt(options.shareEntry, sharePort)));
+          shareEntry: _entryAt(options.shareEntry, sharePort),
+          wireGuardHosts: wireGuardHosts));
 
   /// The share entry's port: a core that comes up beside another one can't
   /// listen on the same.
@@ -510,7 +544,9 @@ class DesktopVpnEngine implements VpnEngine {
     final socks = await LocalPorts.pick(preferredSocksPort);
     final http = await LocalPorts.pick(preferredHttpPort, avoid: {socks});
     final sharePort = await _pickSharePort(options.shareEntry, avoid: {socks, http});
-    final config = _localConfig(profiles, options, socks: socks, http: http, sharePort: sharePort);
+    final wireGuardHosts = await wireGuardAddresses(profiles);
+    final config = _localConfig(profiles, options,
+        socks: socks, http: http, sharePort: sharePort, wireGuardHosts: wireGuardHosts);
     final instance = await _runLocal(config, http);
     final next = _DesktopConnection(
       instance: instance,
@@ -542,7 +578,9 @@ class DesktopVpnEngine implements VpnEngine {
     final socks = live.socksPort!;
     final http = live.httpPort;
     final sharePort = live.sharePort ?? await _pickSharePort(options.shareEntry, avoid: {socks, http});
-    final config = _localConfig(profiles, options, socks: socks, http: http, sharePort: sharePort);
+    final wireGuardHosts = await wireGuardAddresses(profiles);
+    final config = _localConfig(profiles, options,
+        socks: socks, http: http, sharePort: sharePort, wireGuardHosts: wireGuardHosts);
     await live.instance.stop();
     final XrayInstance instance;
     try {
@@ -690,7 +728,8 @@ class DesktopVpnEngine implements VpnEngine {
         bypassApps: options.bypassApps,
         onlyApps: _withSelf(options.onlyApps),
         shareEntry: _entryAt(options.shareEntry, sharePort),
-        slot: slot));
+        slot: slot,
+        serverNames: {...options.savedServers.where(_isName)}.take(1000).toList()));
 
     final ({XrayInstance instance, Map<String, dynamic> recovery}) started;
     try {
@@ -804,6 +843,27 @@ class DesktopVpnEngine implements VpnEngine {
           : 'Couldn\'t look up any of the servers\' addresses. Check your internet connection.');
     }
     return (profiles: kept, hosts: hosts);
+  }
+
+  /// What a core without a TUN needs of [pinServerAddresses]: the addresses
+  /// of the WireGuard servers given by name. Xray looks other servers' names
+  /// up with the system's DNS, but a WireGuard server's through the VPN. So
+  /// alone, it never connects; in Auto, only while another server works,
+  /// which is what's left for a name that isn't found here.
+  @visibleForTesting
+  static Future<Map<String, List<String>>> wireGuardAddresses(List<V2rayProfile> profiles,
+      {Future<List<InternetAddress>> Function(String host) lookup = InternetAddress.lookup}) async {
+    final named = [
+      for (final p in profiles)
+        if (p.protocol == V2rayProtocol.wireguard && _isName(p.address)) p
+    ];
+    if (named.isEmpty) return const {};
+    try {
+      return (await pinServerAddresses(named, lookup: lookup)).hosts;
+    } on VpnException {
+      if (named.length == profiles.length) rethrow;
+      return const {};
+    }
   }
 
   @override
@@ -1233,6 +1293,13 @@ class AndroidVpnEngine implements VpnEngine {
     // first (up to a minute, and Android may ask).
     final shared = profile.share;
     final hotspot = shared != null && shared.wifi != null;
+    // Samsung keeps cloned apps out of a VPN with any app list, so with
+    // clones Xray reads the VPN itself and the app lists move into it.
+    final xrayTun = tunnel && await _clonedApps();
+    // It can take seconds, or fail: before the running VPN is touched.
+    final wireGuardHosts = xrayTun
+        ? const <String, List<String>>{}
+        : await DesktopVpnEngine.wireGuardAddresses(profiles);
     // Tunnel to Tunnel, the running VPN takes the new config over without
     // going down. Any other change involves Proxy mode, where Android has no
     // VPN to keep up. A change to a share over a hotspot stops and starts
@@ -1244,9 +1311,6 @@ class AndroidVpnEngine implements VpnEngine {
     final http = await LocalPorts.pick(10809, avoid: {socks});
     final random = Random.secure();
     final pass = List.generate(16, (_) => random.nextInt(16).toRadixString(16)).join();
-    // Samsung keeps cloned apps out of a VPN with any app list, so with
-    // clones Xray reads the VPN itself and the app lists move into it.
-    final xrayTun = tunnel && await _clonedApps();
     final share = options.shareEntry;
     final Map<String, dynamic> config;
     if (xrayTun) {
@@ -1272,7 +1336,8 @@ class AndroidVpnEngine implements VpnEngine {
           httpAuth: (user: 'irnet', pass: pass),
           balanced: profiles,
           fragment: options.fragment,
-          shareEntry: share);
+          shareEntry: share,
+          wireGuardHosts: wireGuardHosts);
     }
     // Apps that skip the VPN, or the only ones in it, by package (Android's
     // per-app lists); in Xray TUN mode Xray routes by app instead.
@@ -1412,6 +1477,9 @@ class AndroidVpnEngine implements VpnEngine {
           : 'Proxy mode: only apps set to use the SOCKS5 proxy 127.0.0.1:$socks go through the VPN.',
     );
   }
+
+  @override
+  Future<void> prepare(VpnMode mode) async {}
 
   @override
   void cancelConnect() {

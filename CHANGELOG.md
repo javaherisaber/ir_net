@@ -1,3 +1,12 @@
+# Unreleased
+- [macOS][linux] fix many sites and apps not loading in Tunnel mode while the VPN shows as connected, when the server has no IPv6. macOS asks for your password once after this update, to update IRNet's Tunnel mode helper
+- [macOS][linux] fix sites and apps that skip the VPN not loading in Tunnel mode when your own internet connection has no IPv6
+- [macOS][linux] fix sites loading very slowly or not at all in Tunnel mode over a WireGuard server that has no IPv6
+- [windows][macOS][linux][android] fix sites taking about 20 seconds to open in Proxy mode (and in Service mode on desktop) over a WireGuard server that has no IPv6
+- [windows][macOS][linux][android] fix a WireGuard server given by name, like Cloudflare WARP's, never connecting in Proxy mode, in Service mode on desktop, or in Tunnel mode on most Android phones
+- [windows][macOS][linux][android] fix a working WireGuard server that has no IPv6 showing "The VPN isn't answering" while connected and "Timeout" in the delay test, and Auto never switching to it
+- [macOS] the kill switch now keeps the network off while macOS asks for your password to set up Tunnel mode
+
 # 2.5.1
 - [windows][macOS][linux][android] add "Iranian extra rules" to the VPN's settings: about 62,000 Iranian websites, every .ir address and 1,700 Iranian IP ranges skip the VPN, with nothing to download
 - [windows] fix the VPN showing as connected in Tunnel mode while many sites and apps didn't load, when the server has no IPv6: the tunnel now uses IPv4 only, and IPv6 can't leave outside it

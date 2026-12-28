@@ -405,8 +405,12 @@ void main() {
       final config = XrayConfigBuilder.tunnel(p, httpPort: 10809, os: 'macos', onlyApps: ['/Applications/Telegram.app/']);
       final rules = ((config['routing'] as Map)['rules'] as List).cast<Map<String, dynamic>>();
       final only = rules.indexWhere((r) => r['process'] != null);
-      expect(rules[only]['outboundTag'], 'proxy');
-      expect(rules[only + 1], {'inboundTag': ['tun'], 'outboundTag': 'direct'});
+      // Their IPv6 connections come back from there by the site's name.
+      expect(rules[only]['outboundTag'], 'by-name');
+      expect(rules[only]['process'], ['/Applications/Telegram.app/']);
+      expect(rules[only + 1], {'process': ['/Applications/Telegram.app/'], 'outboundTag': 'proxy'});
+      expect(rules[only + 2]['outboundTag'], 'direct-by-name');
+      expect(rules[only + 3], {'inboundTag': ['tun'], 'outboundTag': 'direct'});
       // IRNet's own HTTP inbound isn't caught by the catch-all.
       expect(rules.where((r) => (r['inboundTag'] as List?)?.contains('http') == true && r['outboundTag'] == 'direct'),
           isEmpty);

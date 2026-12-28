@@ -305,6 +305,30 @@ void main() {
       expect(record.containsKey('next'), isFalse);
     });
 
+    test('a WireGuard server\'s name is looked up before the core starts', () async {
+      onStart = (start) => report('CONNECTED', session: session(start));
+      // The one name that needs no network.
+      await engine.connect([
+        ShareLinkParser.parse('wireguard://yAnz5TF%2BlXXJte14tji3zlMNq%2Bhd2rYUIgJBgB3fBmk%3D@localhost:2408'
+            '?publickey=xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg%3D&address=172.16.0.2%2F32#wg')
+      ], options);
+      final config = jsonDecode((calls.single as Map)['config'] as String) as Map;
+      expect(config['outbounds'][0]['settings']['peers'][0]['endpoint'], '127.0.0.1:2408');
+    });
+
+    test('and before the running VPN is stopped, which goes on when the name isn\'t found', () async {
+      final before = await store.loadRecovery();
+      await expectLater(
+          engine.connect([
+            // A name that can't exist.
+            ShareLinkParser.parse('wireguard://yAnz5TF%2BlXXJte14tji3zlMNq%2Bhd2rYUIgJBgB3fBmk%3D@not%20a%20name:2408'
+                '?publickey=xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg%3D&address=172.16.0.2%2F32#wg')
+          ], const ConnectOptions(mode: VpnMode.proxy)),
+          throwsA(isA<VpnChangeFailed>().having((e) => e.message, 'message', startsWith('Couldn\'t look up the server address'))));
+      expect(calls, isEmpty, reason: 'neither stopped nor started');
+      expect(await store.loadRecovery(), before);
+    });
+
     test('reports of the old settings don\'t pass for the new ones', () async {
       var done = false;
       late Map<Object?, Object?> start;

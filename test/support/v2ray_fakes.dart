@@ -80,6 +80,12 @@ class FakeEngine implements VpnEngine {
         httpProxy: options.mode == VpnMode.tunnel ? null : '127.0.0.1:10809', sharePort: sharePort, systemProxy: true);
   }
 
+  /// What [prepare] does: a password prompt, say.
+  Future<void> Function(VpnMode mode)? onPrepare;
+
+  @override
+  Future<void> prepare(VpnMode mode) async => onPrepare?.call(mode);
+
   @override
   Future<bool> probe() async {
     probes++;

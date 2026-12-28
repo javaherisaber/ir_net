@@ -1030,6 +1030,7 @@ class V2rayBloc {
       if (value.settings.iranExtra) await _refreshExtraFiles();
       // The kill switch has the network off: bring it back just to connect.
       if (value.networkCut) {
+        await engine.prepare(mode);
         await _restoreNetwork();
         if (value.networkCut) throw VpnException(value.killSwitchError ?? 'The network is still off');
         await _waitForNetwork();
@@ -1040,7 +1041,7 @@ class V2rayBloc {
       // Read in one go: whatever changes after this is applied once this is
       // done (see [_applySettings]).
       final s = value.settings;
-      final applied = _settingsKey();
+      final applied = _settingsKey(mode);
       final session = await engine.connect(
         targets,
         ConnectOptions(
@@ -1051,6 +1052,7 @@ class V2rayBloc {
           bypassApps: s.appLists.skip,
           onlyApps: s.appLists.only,
           shareEntry: share.entry,
+          savedServers: [for (final p in value.profiles) p.address],
         ),
       );
       final stopped = _stoppedWhileConnecting;
@@ -1199,12 +1201,13 @@ class V2rayBloc {
   String? _applied;
 
   /// Everything in the settings a connection is made from, as a fingerprint
-  /// (the share entry has a password).
-  String _settingsKey() {
+  /// (the share entry has a password). [mode]: the one it's made in, which
+  /// the settings may no longer have by then.
+  String _settingsKey([VpnMode? mode]) {
     final s = value.settings;
     final entry = share.entry;
     final parts = [
-      value.mode.name,
+      (mode ?? value.mode).name,
       s.bypassLan,
       s.rules,
       s.iranDirect,

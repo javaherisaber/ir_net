@@ -108,13 +108,23 @@ void main() {
         'port': 53,
         'outboundTag': 'dns-out'
       });
-      expect(rules.last, {
+      expect(rules[rules.length - 2], {
         'ip': ['geoip:ir'],
         'outboundTag': 'direct'
       });
+      expect(
+          rules.last,
+          {
+            'inboundTag': ['tun'],
+            'network': 'tcp',
+            'source': ['::/0'],
+            'ip': ['0.0.0.0/0'],
+            'outboundTag': 'by-name',
+          },
+          reason: 'IP rules get the site\'s IPv4 address first, so nothing may match before it is looked up');
       expect(c['routing']['domainStrategy'], 'IPIfNonMatch');
       final outbounds = c['outbounds'] as List;
-      expect(outbounds.map((o) => o['tag']), ['proxy', 'direct', 'block', 'dns-out']);
+      expect(outbounds.map((o) => o['tag']), ['proxy', 'direct', 'block', 'dns-out', 'by-name', 'direct-by-name']);
       expect(outbounds[0]['streamSettings']['sockopt'], {'domainStrategy': 'UseIP'});
       expect(outbounds[1]['streamSettings'], {
         'sockopt': {'domainStrategy': 'UseIP'}
@@ -187,38 +197,172 @@ void main() {
     });
   });
 
-  group('a server without IPv6 (Windows)', () {
+  group('a server without IPv6', () {
+    const ipv4Only = [
+      {'address': '1.1.1.1', 'queryStrategy': 'UseIPv4'},
+      {'address': '8.8.8.8', 'queryStrategy': 'UseIPv4'},
+    ];
+
     for (final slot in TunnelSlot.values) {
-      test('${slot.name} slot: apps are never sent to IPv6, and none leaves beside the tunnel', () {
+      test('Windows, ${slot.name} slot: apps are never sent to IPv6, and none leaves beside the tunnel', () {
         final c = XrayConfigBuilder.tunnel(profile, httpPort: 1, os: 'windows', slot: slot);
         final tun = (c['inbounds'] as List).first['settings'];
         expect((tun['autoSystemRoutingTable'] as List).where((r) => '$r'.contains(':')), isEmpty,
             reason: 'the TUN accepts any connection, so apps would never fall back to IPv4');
         expect(tun['autoSystemWfpBlockLeak'], contains('[::/0]:allexceptlan'),
             reason: 'without the route, IPv6 would leave outside the VPN');
-        expect(c['dns']['servers'], [
-          {'address': '1.1.1.1', 'queryStrategy': 'UseIPv4'},
-          {'address': '8.8.8.8', 'queryStrategy': 'UseIPv4'},
-        ]);
+        expect(c['dns']['servers'], ipv4Only);
+        expect(_byNameRules(c), isEmpty, reason: 'no IPv6 gets this far');
       });
     }
 
-    test('a VPN server that only has an IPv6 address is still found', () {
-      final c = XrayConfigBuilder.tunnel(profile, httpPort: 1, os: 'windows', hosts: {
-        'de1.example.com': ['2001:db8::10']
-      });
-      expect(c['dns'].containsKey('queryStrategy'), isFalse, reason: 'it would apply to the pinned hosts too');
-      expect(c['dns']['hosts'], {
-        'de1.example.com': ['2001:db8::10']
-      });
+    for (final os in ['macos', 'linux']) {
+      for (final slot in TunnelSlot.values) {
+        test('$os, ${slot.name} slot: IPv6 stays in the tunnel, and sites opened over it go by name', () {
+          final c = XrayConfigBuilder.tunnel(profile, httpPort: 1, os: os, linuxResolved: true, slot: slot);
+          final tun = (c['inbounds'] as List).first;
+          expect((tun['settings']['autoSystemRoutingTable'] as List).where((r) => '$r'.contains(':')), isNotEmpty,
+              reason: 'nothing else would keep IPv6 from leaving outside the VPN');
+          expect(c['dns']['servers'], ipv4Only);
+          expect(tun['sniffing']['routeOnly'], isTrue, reason: 'IPv4 connections go to the address the app chose');
+          expect((c['routing']['rules'] as List).last, {
+            'inboundTag': ['tun'],
+            'network': 'tcp',
+            'ip': ['::/0'],
+            'outboundTag': 'by-name',
+          });
+          for (final tag in ['by-name', 'direct-by-name']) {
+            final byName = (c['outbounds'] as List).singleWhere((o) => o['tag'] == tag);
+            expect(byName['protocol'], 'loopback');
+            expect(byName['settings']['inboundTag'], 'tun-$tag', reason: 'as "tun" it would come back here forever');
+            expect(byName['settings']['sniffing'], {
+              'enabled': true,
+              'destOverride': ['http', 'tls'],
+              'routeOnly': false,
+            });
+          }
+          expect((c['routing']['rules'] as List)[1], {
+            'inboundTag': ['tun-direct-by-name'],
+            'outboundTag': 'direct',
+          });
+          expect((c['outbounds'] as List).first['tag'], 'proxy', reason: 'what no rule matches goes to the first');
+        });
+      }
+    }
+
+    test('by name comes after what goes direct and before what picks the VPN', () {
+      Map<String, dynamic> config({List<String> onlyApps = const [], bool auto = false}) => XrayConfigBuilder.tunnel(
+          profile,
+          httpPort: 1,
+          os: 'macos',
+          bypassApps: const ['Zoom'],
+          onlyApps: onlyApps,
+          balanced: auto ? [profile, profile] : const []);
+      List<Object?> targets(Map<String, dynamic> c) =>
+          [for (final r in c['routing']['rules'] as List) r['outboundTag'] ?? r['balancerTag']];
+      const bypassed = ['direct-by-name', 'direct'], lan = ['direct', 'direct'];
+      expect(targets(config()), ['dns-out', 'direct', ...bypassed, ...lan, 'by-name']);
+      // The second is for the core's own DNS lookups.
+      expect(targets(config(auto: true)), ['dns-out', 'auto', 'direct', ...bypassed, ...lan, 'by-name', 'auto']);
+
+      final only = config(onlyApps: ['Safari']);
+      expect(targets(only),
+          ['dns-out', 'direct', ...bypassed, ...lan, 'by-name', 'proxy', 'direct-by-name', 'direct']);
+      expect(_byNameRules(only).single['process'], ['Safari'], reason: 'the other apps go direct');
     });
 
-    test('the other systems have no such filters, so they keep IPv6 in the tunnel', () {
-      for (final os in ['macos', 'linux']) {
-        final c = XrayConfigBuilder.tunnel(profile, httpPort: 1, os: os, linuxResolved: true);
-        final routes = (c['inbounds'] as List).first['settings']['autoSystemRoutingTable'] as List;
-        expect(routes.where((r) => '$r'.contains(':')), isNotEmpty);
-        expect(c['dns']['servers'], ['1.1.1.1', '8.8.8.8']);
+    test('what goes direct over IPv6 goes by name too: the user\'s own line may have no IPv6', () {
+      Map<String, dynamic> config(String os) => XrayConfigBuilder.tunnel(profile,
+          httpPort: 1,
+          os: os,
+          bypassApps: const ['Zoom'],
+          rules: const CompiledRules(domains: ['domain:example.ir'], ips: ['203.0.113.0/24']));
+      final rules = (config('macos')['routing']['rules'] as List).cast<Map<String, dynamic>>();
+      final byName = [for (final r in rules) if (r['outboundTag'] == 'direct-by-name') r];
+      const tcp = {'inboundTag': ['tun'], 'network': 'tcp', 'outboundTag': 'direct-by-name'};
+      expect(byName, [
+        {'process': ['Zoom'], ...tcp, 'ip': ['2000::/3']},
+        {'domain': ['domain:example.ir'], ...tcp, 'ip': ['2000::/3']},
+        // The site's own (IPv4) address, of a connection that came over IPv6.
+        {'ip': ['203.0.113.0/24'], ...tcp, 'source': ['::/0']},
+      ]);
+      for (final r in byName) {
+        final next = rules[rules.indexOf(r) + 1];
+        expect(next['outboundTag'], 'direct', reason: 'the rest of it follows, as it was');
+        expect(next.keys.first, r.keys.first);
+        expect(next, hasLength(2));
+      }
+      expect(jsonEncode(config('windows')), isNot(contains('by-name')));
+    });
+
+    test('a WireGuard server gets no private IPv6 address, as it may have no IPv6 to use it for', () {
+      List<Object?> addresses(String list, {bool auto = false}) {
+        final wg = ShareLinkParser.parseText(
+            '[Interface]\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nAddress = $list\n'
+            '[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\n'
+            'AllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = 192.0.2.1:51820\n',
+            nameHint: 'w').profiles.single;
+        final c = XrayConfigBuilder.tunnel(wg, httpPort: 1, os: 'macos', balanced: auto ? [wg, wg] : const []);
+        return (c['outbounds'] as List).first['settings']['address'] as List;
+      }
+
+      expect(addresses('10.7.0.2/32, fdcc:ad94::2/128'), ['10.7.0.2/32']);
+      expect(addresses('10.7.0.2/32, FD42:42:42::2/128', auto: true), ['10.7.0.2/32']);
+      expect(addresses('172.16.0.2/32, 2606:4700:110:8a36::1/128'), hasLength(2),
+          reason: 'one on the internet comes from a server that has IPv6');
+      expect(addresses('fdcc:ad94::2/128'), hasLength(1), reason: 'it needs one address');
+    });
+
+    test('with IP rules, Auto and "only these apps" never look names up, so by name goes by the IPv6 address', () {
+      for (final c in [
+        XrayConfigBuilder.tunnel(profile,
+            httpPort: 1,
+            os: 'macos',
+            rules: const CompiledRules(ips: ['203.0.113.0/24']),
+            balanced: [profile, profile]),
+        XrayConfigBuilder.tunnel(profile,
+            httpPort: 1, os: 'macos', rules: const CompiledRules(ips: ['203.0.113.0/24']), onlyApps: const ['Safari']),
+      ]) {
+        final rule = _byNameRules(c).single;
+        expect(rule['ip'], ['::/0']);
+        expect(rule.containsKey('source'), isFalse);
+      }
+    });
+
+    test('only IRNet\'s own servers keep their IPv6 addresses', () {
+      for (final os in ['windows', 'macos', 'linux']) {
+        final c = XrayConfigBuilder.tunnel(profile, httpPort: 1, os: os, serverNames: const ['V6.Example.com']);
+        final servers = c['dns']['servers'] as List;
+        const names = {
+          'queryStrategy': 'UseIP',
+          'domains': ['full:v6.example.com'],
+          'skipFallback': true,
+        };
+        expect(servers, [
+          {'address': '1.1.1.1', ...names},
+          {'address': '8.8.8.8', ...names, 'finalQuery': true},
+          ...ipv4Only,
+        ], reason: 'asking a third server would take a lookup past its time limit when the first is blocked');
+      }
+    });
+
+    test('Linux without systemd-resolved sends everything by name already', () {
+      final c = XrayConfigBuilder.tunnel(profile, httpPort: 1, os: 'linux');
+      expect((c['inbounds'] as List).first['sniffing']['routeOnly'], isFalse);
+      expect(_byNameRules(c), isEmpty);
+      expect((c['outbounds'] as List).map((o) => o['tag']), isNot(contains('by-name')));
+      expect(c['dns']['servers'], ipv4Only);
+    });
+
+    test('a VPN server that only has an IPv6 address is still found', () {
+      for (final os in ['windows', 'macos', 'linux']) {
+        final c = XrayConfigBuilder.tunnel(profile, httpPort: 1, os: os, hosts: {
+          'de1.example.com': ['2001:db8::10']
+        });
+        expect(c['dns'].containsKey('queryStrategy'), isFalse, reason: 'it would apply to the pinned hosts too');
+        expect(c['dns']['hosts'], {
+          'de1.example.com': ['2001:db8::10']
+        });
       }
     });
   });
@@ -444,6 +588,45 @@ void main() {
       expect(bloc.value.networkCut, isFalse);
     });
 
+    test('a password prompt comes before the network is back on; cancelled, it stays off', () async {
+      await bloc.setMode(VpnMode.tunnel);
+      await bloc.setKillSwitch(true);
+      expect(ks.log, ['cut']);
+      engine.onPrepare = (mode) async {
+        expect(mode, VpnMode.tunnel);
+        expect(ks.log, ['cut'], reason: 'nothing may use the network while the prompt waits');
+        throw const VpnException('The password prompt was cancelled.');
+      };
+      await bloc.connect();
+      expect(bloc.value.connection.phase, ConnectionPhase.failed);
+      expect(bloc.value.connection.error, contains('cancelled'));
+      expect(bloc.value.networkCut, isTrue);
+      expect(ks.log, ['cut']);
+
+      engine.onPrepare = (_) async => ks.log.add('prompt');
+      await bloc.connect();
+      expect(ks.log, ['cut', 'prompt', 'restore Wi-Fi,Ethernet']);
+      expect(bloc.value.connection.isConnected, isTrue);
+      expect(engine.connects.last.options.savedServers, ['t.example.com']);
+    });
+
+    test('a mode picked while the password prompt waits is used', () async {
+      await bloc.setMode(VpnMode.tunnel);
+      await bloc.setKillSwitch(true);
+      final typed = Completer<void>(), asked = Completer<void>();
+      engine.onPrepare = (_) {
+        asked.complete();
+        return typed.future;
+      };
+      final connecting = bloc.connect();
+      await asked.future;
+      final changing = bloc.setMode(VpnMode.proxy);
+      typed.complete();
+      await Future.wait([connecting, changing]);
+      expect(engine.connects.map((c) => c.mode), [VpnMode.tunnel, VpnMode.proxy]);
+      expect(bloc.value.connection.mode, VpnMode.proxy);
+    });
+
     test('stays off across a restart and on quit', () async {
       await bloc.setKillSwitch(true);
       final again = await make();
@@ -464,3 +647,8 @@ void main() {
     });
   });
 }
+
+List<Map<String, dynamic>> _byNameRules(Map<String, dynamic> config) => [
+      for (final r in (config['routing']['rules'] as List).cast<Map<String, dynamic>>())
+        if (r['outboundTag'] == 'by-name') r
+    ];

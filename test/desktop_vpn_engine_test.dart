@@ -58,6 +58,26 @@ void main() {
       expect(await store.loadRecovery(), {'core': 3});
     });
 
+    test('the tunnel\'s DNS knows the names of the saved servers', () async {
+      await engine.connect([
+        a
+      ], const ConnectOptions(mode: VpnMode.tunnel, savedServers: ['v6.example.com', '192.0.2.1', '2001:db8::1', 'v6.example.com']));
+      final servers = (jsonDecode(cores.started.single.config) as Map)['dns']['servers'] as List;
+      expect(servers.first['domains'], ['full:v6.example.com'], reason: 'names only, each once');
+    });
+
+    test('its setup can be done ahead of connecting', () async {
+      await engine.prepare(VpnMode.proxy);
+      await engine.prepare(VpnMode.service);
+      expect(log, isEmpty, reason: 'they need no password');
+      await engine.prepare(VpnMode.tunnel);
+      expect(log, ['prepare']);
+      cores.failWith = const XrayStartException('cancelled');
+      await expectLater(engine.prepare(VpnMode.tunnel),
+          throwsA(isA<VpnException>().having((e) => e.message, 'message', 'cancelled')));
+      cores.failWith = null;
+    });
+
     test('the two tunnels never share a port', () async {
       await engine.connect([a], tunnel);
       await engine.connect([b], tunnel);
@@ -243,6 +263,36 @@ void main() {
     });
   });
 
+  test('in Proxy and Service mode a WireGuard server\'s name is looked up before it starts', () async {
+    V2rayProfile wg(String host) => ShareLinkParser.parse('wireguard://yAnz5TF%2BlXXJte14tji3zlMNq%2Bhd2rYUIgJBgB3fBmk%3D@'
+        '$host:2408?publickey=xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg%3D&address=172.16.0.2%2F32#wg');
+    List<Object?> endpoints() => [
+          for (final o in (jsonDecode(cores.started.last.config) as Map)['outbounds'] as List)
+            if (o['protocol'] == 'wireguard') o['settings']['peers'][0]['endpoint']
+        ];
+    // The one name that needs no network.
+    await engine.connect([wg('localhost')], proxyMode);
+    expect(endpoints(), ['127.0.0.1:2408'], reason: 'Xray would ask the server for its own address, and never connect');
+    await engine.connect([wg('localhost'), a], service);
+    expect(endpoints(), ['127.0.0.1:2408'], reason: 'after a change of settings too');
+    await engine.connect([wg('192.0.2.7')], proxyMode);
+    expect(endpoints(), ['192.0.2.7:2408']);
+
+    DesktopVpnEngine.forgetKnownAddresses();
+    addTearDown(DesktopVpnEngine.forgetKnownAddresses);
+    final asked = <String>[];
+    Future<Map<String, List<String>>> addresses(List<V2rayProfile> profiles) =>
+        DesktopVpnEngine.wireGuardAddresses(profiles, lookup: (name) async {
+          asked.add(name);
+          return name == 'up.example.com' ? [InternetAddress('192.0.2.8')] : throw const SocketException('no such name');
+        });
+    final other = ShareLinkParser.parse('trojan://pw@s.example.com:443?security=tls#S');
+    expect(await addresses([other, wg('192.0.2.7'), wg('up.example.com')]), {'up.example.com': ['192.0.2.8']});
+    expect(asked, ['up.example.com'], reason: 'the other names are the system\'s to look up');
+    expect(await addresses([other, wg('down.example.com')]), isEmpty, reason: 'Auto goes on with the other server');
+    await expectLater(addresses([wg('down.example.com')]), throwsA(isA<VpnException>()));
+  });
+
   test('servers looked up ahead are found when lookups no longer work', () async {
     DesktopVpnEngine.forgetKnownAddresses();
     addTearDown(DesktopVpnEngine.forgetKnownAddresses);
@@ -300,6 +350,12 @@ class _Cores extends DesktopCores {
       }
     }));
     return core;
+  }
+
+  @override
+  Future<void> prepareTunnel() async {
+    if (failWith != null) throw failWith!;
+    log.add('prepare');
   }
 
   @override

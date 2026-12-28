@@ -20,6 +20,17 @@ enum TunnelSlot {
   TunnelSlot get other => this == first ? second : first;
 }
 
+/// Which of this device's own IPv6 addresses a WireGuard outbound gets, when
+/// it has an IPv4 one as well (see [XrayConfigBuilder._wireGuard]).
+enum WireGuardIpv6 {
+  all,
+
+  /// Not the private ones (fc00::/7): many installers hand those out whether
+  /// or not the server has IPv6, and systems prefer IPv4 to them.
+  notPrivate,
+  none,
+}
+
 /// Builds Xray-core JSON configs from [V2rayProfile]s. Field names follow
 /// Xray v26 (infra/conf): RAW/XHTTP naming, no allowInsecure, REALITY
 /// "publicKey"/"shortId".
@@ -91,13 +102,15 @@ class XrayConfigBuilder {
   // ───────────────────────────── outbound ─────────────────────────────
 
   /// The proxy outbound for [p]. Throws [StateError] when the config isn't usable.
-  /// [endpointHost] replaces a WireGuard server's name (Tunnel mode pins it).
-  static Map<String, dynamic> outbound(V2rayProfile p, {String tag = 'proxy', String? endpointHost}) {
+  /// [endpointHost] replaces a WireGuard server's name;
+  /// [wireGuardIpv6]: see [_wireGuard].
+  static Map<String, dynamic> outbound(V2rayProfile p,
+      {String tag = 'proxy', String? endpointHost, WireGuardIpv6 wireGuardIpv6 = WireGuardIpv6.all}) {
     if (p.problem != null) throw StateError(p.problem!);
     final Map<String, dynamic> settings;
     switch (p.protocol) {
       case V2rayProtocol.wireguard:
-        return _wireGuard(p, tag, endpointHost ?? p.address);
+        return _wireGuard(p, tag, endpointHost ?? p.address, wireGuardIpv6);
       case V2rayProtocol.vless:
         settings = {
           'vnext': [
@@ -146,14 +159,38 @@ class XrayConfigBuilder {
     };
   }
 
-  static Map<String, dynamic> _wireGuard(V2rayProfile p, String tag, String host) {
+  /// With an IPv6 address of its own, Xray's WireGuard looks a site's name up
+  /// itself and tries its IPv6 addresses first. When the server has no IPv6
+  /// they get no answer, and the connection waits about 20 s before it tries
+  /// IPv4. So with both kinds of address, names are looked up before they get
+  /// that far, IPv4 first, with the config's "dns" section, which it needs
+  /// then. For names that skip this lookup, [ipv6] says which of the IPv6
+  /// addresses to leave out. (None is of use when the peer takes no IPv6.)
+  static Map<String, dynamic> _wireGuard(V2rayProfile p, String tag, String host, WireGuardIpv6 ipv6) {
     final wg = p.wireguard!;
+    bool isIpv6(String address) => address.contains(':');
+    bool peerTakes({required bool ipv6}) =>
+        wg.allowedIPs.isEmpty || wg.allowedIPs.any((range) => isIpv6(range) == ipv6);
+    // Otherwise IPv6 is all there is, DNS servers included.
+    final hasIpv4 = peerTakes(ipv6: false) && !wg.addresses.every(isIpv6);
+    final private = RegExp(r'^f[cd][0-9a-f]{2}:', caseSensitive: false);
+    bool keep(String address) =>
+        !isIpv6(address) ||
+        !hasIpv4 ||
+        peerTakes(ipv6: true) &&
+            switch (ipv6) {
+              WireGuardIpv6.all => true,
+              WireGuardIpv6.notPrivate => !private.hasMatch(address),
+              WireGuardIpv6.none => false,
+            };
+    final addresses = wg.addresses.where(keep).toList();
     return {
       'tag': tag,
       'protocol': 'wireguard',
+      if (hasIpv4 && addresses.any(isIpv6)) 'targetStrategy': 'UseIPv4v6',
       'settings': {
         'secretKey': p.credential,
-        'address': wg.addresses,
+        'address': addresses,
         'peers': [
           {
             'publicKey': wg.publicKey,
@@ -265,22 +302,38 @@ class XrayConfigBuilder {
   /// The proxy outbounds: one tagged "proxy", or for Auto ([profiles] has
   /// several) "proxy-N" each, which a least-ping balancer picks from using
   /// the observatory's probes, moving off a server as soon as it fails.
-  static ({List<Map<String, dynamic>> outbounds, bool balanced}) _proxies(
+  ///
+  /// ownDns: whether Xray's own lookups have a part in reaching sites, so
+  /// that they must go where browsing goes, whatever the rules say about the
+  /// DNS servers' addresses ([_rules]). Besides Auto, that's a WireGuard
+  /// server's names (see [_wireGuard]). In Auto those aren't looked up ahead:
+  /// it would be done through the server in use, and once that one is dead,
+  /// no probe of another could find its site. There a WireGuard server looks
+  /// names up itself, and only has IPv4 for that.
+  ///
+  /// [hosts]: the addresses of servers given by name, looked up beforehand,
+  /// where the core can't look them up itself. [wireGuardHosts]: only the
+  /// WireGuard servers', where it can look up the others'.
+  static ({List<Map<String, dynamic>> outbounds, bool balanced, bool ownDns}) _proxies(
     List<V2rayProfile> profiles, {
     FragmentOptions? fragment,
     Map<String, List<String>> hosts = const {},
+    Map<String, List<String>> wireGuardHosts = const {},
+    WireGuardIpv6 wireGuardIpv6 = WireGuardIpv6.all,
   }) {
     final balanced = profiles.length > 1;
     final outbounds = <Map<String, dynamic>>[];
     for (var i = 0; i < profiles.length; i++) {
       final p = profiles[i];
-      // WireGuard dials its endpoint itself: give it the pinned address (IPv4
-      // first) rather than a name to resolve.
-      final pinned = hosts[p.address] ?? const <String>[];
+      // WireGuard's endpoint would be looked up through the VPN, so through
+      // itself when it's the only server: give it the pinned address (IPv4
+      // first).
+      final pinned = hosts[p.address] ?? wireGuardHosts[p.address] ?? const <String>[];
       final pinnedHost = pinned.where((a) => !a.contains(':')).followedBy(pinned).firstOrNull;
       final out = outbound(p,
           tag: balanced ? 'proxy-$i' : 'proxy',
-          endpointHost: p.protocol == V2rayProtocol.wireguard ? pinnedHost : null);
+          endpointHost: p.protocol == V2rayProtocol.wireguard ? pinnedHost : null,
+          wireGuardIpv6: balanced ? WireGuardIpv6.none : wireGuardIpv6);
       final stream = out['streamSettings'];
       if (stream is Map<String, dynamic>) {
         if (hosts.isNotEmpty) stream['sockopt'] = {'domainStrategy': 'UseIP'};
@@ -297,34 +350,77 @@ class XrayConfigBuilder {
       }
       outbounds.add(out);
     }
-    return (outbounds: outbounds, balanced: balanced);
+    return (
+      outbounds: outbounds,
+      balanced: balanced,
+      ownDns: balanced || outbounds.any((o) => o.containsKey('targetStrategy')),
+    );
   }
 
   /// [onlyApps]: "only these apps use the VPN": after the direct rules
   /// (LAN, Iranian sites, pass-through), those apps go to the VPN and every
   /// other connection arriving on [appInbounds] goes direct.
+  ///
+  /// [ipv6ByName]: what comes from [appInbounds] over IPv6 takes [_byName]
+  /// first, whether it goes to the VPN or, as the user's own line often has
+  /// no IPv6 either, direct.
   static List<Map<String, dynamic>> _rules({
     List<Map<String, dynamic>> lead = const [],
     required bool bypassLan,
     required CompiledRules rules,
     required List<String> bypassApps,
     required bool balanced,
+    required bool ownDns,
     List<String> onlyApps = const [],
     List<String> appInbounds = const [],
-  }) =>
-      [
-        ...lead,
-        // Xray's own DNS lookups go where browsing goes.
-        if (balanced) {'inboundTag': ['dns-internal'], 'balancerTag': 'auto'},
-        if (bypassApps.isNotEmpty) {'process': bypassApps, 'outboundTag': 'direct'},
-        if (bypassLan) {'ip': lanCidrs, 'outboundTag': 'direct'},
-        if (bypassLan) {'domain': lanDomains, 'outboundTag': 'direct'},
-        if (rules.domains.isNotEmpty) {'domain': rules.domains, 'outboundTag': 'direct'},
-        if (rules.ips.isNotEmpty) {'ip': rules.ips, 'outboundTag': 'direct'},
-        if (onlyApps.isNotEmpty) {'process': onlyApps, if (balanced) 'balancerTag': 'auto' else 'outboundTag': 'proxy'},
-        if (onlyApps.isNotEmpty && appInbounds.isNotEmpty) {'inboundTag': appInbounds, 'outboundTag': 'direct'},
-        if (balanced) {'network': 'tcp,udp', 'balancerTag': 'auto'},
-      ];
+    bool ipv6ByName = false,
+  }) {
+    // IP rules see a site's IPv4 addresses only once the router has looked its
+    // name up, which it does when no rule matched ([_routing]): not in Auto
+    // or with [onlyApps], where one always does.
+    final looksUp = rules.ips.isNotEmpty && !balanced && onlyApps.isEmpty;
+    List<Map<String, dynamic>> direct(Map<String, dynamic> rule) => [
+          if (ipv6ByName)
+            {
+              ...rule,
+              'inboundTag': appInbounds,
+              'network': 'tcp',
+              // Internet addresses: a local device's name means nothing to
+              // the DNS used here.
+              if (rule.containsKey('ip')) 'source': ['::/0'] else 'ip': ['2000::/3'],
+              'outboundTag': 'direct-by-name',
+            },
+          {...rule, 'outboundTag': 'direct'},
+        ];
+    return [
+      ...lead,
+      // Xray's own DNS lookups go where browsing goes.
+      if (ownDns) {'inboundTag': ['dns-internal'], if (balanced) 'balancerTag': 'auto' else 'outboundTag': 'proxy'},
+      if (ipv6ByName) {'inboundTag': ['tun-direct-by-name'], 'outboundTag': 'direct'},
+      if (bypassApps.isNotEmpty) ...direct({'process': bypassApps}),
+      if (bypassLan) {'ip': lanCidrs, 'outboundTag': 'direct'},
+      if (bypassLan) {'domain': lanDomains, 'outboundTag': 'direct'},
+      if (rules.domains.isNotEmpty) ...direct({'domain': rules.domains}),
+      if (rules.ips.isNotEmpty) ...direct({'ip': rules.ips}),
+      if (ipv6ByName)
+        {
+          'inboundTag': appInbounds,
+          'network': 'tcp',
+          // Matching the IPv6 address itself would keep the router from
+          // looking the name up, so this matches what it finds.
+          if (looksUp) ...{
+            'source': ['::/0'],
+            'ip': ['0.0.0.0/0'],
+          } else
+            'ip': ['::/0'],
+          if (onlyApps.isNotEmpty) 'process': onlyApps,
+          'outboundTag': 'by-name',
+        },
+      if (onlyApps.isNotEmpty) {'process': onlyApps, if (balanced) 'balancerTag': 'auto' else 'outboundTag': 'proxy'},
+      if (onlyApps.isNotEmpty && appInbounds.isNotEmpty) ...direct({'inboundTag': appInbounds}),
+      if (balanced) {'network': 'tcp,udp', 'balancerTag': 'auto'},
+    ];
+  }
 
   static Map<String, dynamic> _routing(List<Map<String, dynamic>> rules, CompiledRules compiled, bool balanced) => {
         // IP rules (geoip:ir, CIDRs) only see IPs. With them, names that no
@@ -357,7 +453,9 @@ class XrayConfigBuilder {
   /// [shareEntry]: the loopback entry the separate share core hands shared
   /// devices' traffic to, which goes straight to the VPN (see
   /// [ShareConfig.rules]). [onlyApps]: desktop "only these apps" (process
-  /// names or paths).
+  /// names or paths). [wireGuardHosts]: the addresses of the WireGuard
+  /// servers given by name (see [_proxies]). The others' names stay with the
+  /// system, which also finds out which of their addresses works.
   static Map<String, dynamic> connection(
     V2rayProfile p, {
     required int socksPort,
@@ -372,13 +470,15 @@ class XrayConfigBuilder {
     List<String> bypassApps = const [],
     List<String> onlyApps = const [],
     ShareEntry? shareEntry,
+    Map<String, List<String>> wireGuardHosts = const {},
   }) {
     const sniffing = {
       'enabled': true,
       'destOverride': ['http', 'tls', 'quic'],
       'routeOnly': true,
     };
-    final proxies = _proxies(balanced.length > 1 ? balanced : [p], fragment: fragment);
+    final proxies =
+        _proxies(balanced.length > 1 ? balanced : [p], fragment: fragment, wireGuardHosts: wireGuardHosts);
     return {
       // Auto reads the access log to show which config is in use; otherwise
       // skip it (in Tunnel mode it would log every connection on the system).
@@ -421,6 +521,7 @@ class XrayConfigBuilder {
           rules: rules,
           bypassApps: bypassApps,
           balanced: proxies.balanced,
+          ownDns: proxies.ownDns,
           onlyApps: onlyApps,
           appInbounds: const ['socks', 'http'],
         ),
@@ -430,7 +531,7 @@ class XrayConfigBuilder {
       if (proxies.balanced) 'observatory': _observatory,
       'dns': {
         'servers': dnsServers,
-        if (proxies.balanced) 'tag': 'dns-internal',
+        if (proxies.ownDns) 'tag': 'dns-internal',
       },
     };
   }
@@ -456,12 +557,20 @@ class XrayConfigBuilder {
   /// with systemd-resolved ([linuxResolved]) the resolver is pointed at the
   /// TUN; on macOS the helper script sets the services' DNS servers.
   ///
-  /// Windows tunnels carry IPv4 only. Many servers have no IPv6, and an app
-  /// can't tell: the TUN itself accepts its IPv6 connection, so it never falls
-  /// back to IPv4, and every site with an IPv6 address stays unreachable
-  /// behind a VPN that looks connected. So the TUN takes no IPv6 route
-  /// ([tunRoutes]), its DNS gives out no IPv6 addresses, and the WFP filters
-  /// keep IPv6 from leaving beside it ([windowsLeakFilters]).
+  /// Many servers have no IPv6, and an app can't tell: the TUN itself accepts
+  /// its IPv6 connection, so it never falls back to IPv4, and every site with
+  /// an IPv6 address stays unreachable behind a VPN that looks connected. So
+  /// the tunnel's DNS gives out no IPv6 addresses. Apps that look names up
+  /// themselves (browsers with "secure DNS") still get them:
+  /// - On Windows the TUN takes no IPv6 route ([tunRoutes]) and the WFP
+  ///   filters keep IPv6 from leaving beside it ([windowsLeakFilters]).
+  /// - macOS and Linux have no such filters, so there IPv6 stays in the TUN,
+  ///   and what opens a site goes to the server by name ([_byName]).
+  ///
+  /// Only the names in [serverNames], the servers saved when the tunnel
+  /// starts, keep their IPv6 addresses: IRNet looks its other servers up
+  /// through the tunnel, to test or switch to them, and some have nothing
+  /// else. (One of those that is added later needs a disconnect first.)
   static Map<String, dynamic> tunnel(
     V2rayProfile p, {
     required int httpPort,
@@ -476,11 +585,17 @@ class XrayConfigBuilder {
     List<String> onlyApps = const [],
     ShareEntry? shareEntry,
     TunnelSlot slot = TunnelSlot.first,
+    List<String> serverNames = const [],
   }) {
     // Where system DNS can't be captured, let the proxy see the sniffed
     // name rather than an address a poisoned resolver may have handed out.
     final dnsCaptured = os != 'linux' || linuxResolved;
-    final proxies = _proxies(balanced.length > 1 ? balanced : [p], fragment: fragment, hosts: hosts);
+    // Without captured DNS everything goes by name already.
+    final ipv6ByName = os != 'windows' && dnsCaptured;
+    // Xray looks up no name that comes back from [_byName], so those reach
+    // WireGuard as they are.
+    final proxies = _proxies(balanced.length > 1 ? balanced : [p],
+        fragment: fragment, hosts: hosts, wireGuardIpv6: WireGuardIpv6.notPrivate);
     final routing = _rules(
       lead: [
         if (shareEntry != null) ...ShareConfig.rules(ShareConfig.entryTag, balanced: proxies.balanced),
@@ -494,8 +609,10 @@ class XrayConfigBuilder {
       rules: rules,
       bypassApps: bypassApps,
       balanced: proxies.balanced,
+      ownDns: proxies.ownDns,
       onlyApps: onlyApps,
       appInbounds: const ['tun'],
+      ipv6ByName: ipv6ByName,
     );
     return {
       // No "access" key: the privileged helpers refuse log paths outright.
@@ -544,22 +661,58 @@ class XrayConfigBuilder {
         },
         {'tag': 'block', 'protocol': 'blackhole'},
         {'tag': 'dns-out', 'protocol': 'dns'},
+        if (ipv6ByName) ...[_byName('by-name'), _byName('direct-by-name')],
       ],
       'routing': _routing(routing, rules, proxies.balanced),
       if (proxies.balanced) 'observatory': _observatory,
       'dns': {
         // Per server, not for all of "dns": that would hide the pinned
         // address of a VPN server that only has an IPv6 one as well.
-        'servers': os == 'windows'
-            ? [
-                for (final s in dnsServers) {'address': s, 'queryStrategy': 'UseIPv4'}
-              ]
-            : dnsServers,
-        if (proxies.balanced) 'tag': 'dns-internal',
+        'servers': [
+          if (serverNames.isNotEmpty)
+            for (final s in dnsServers)
+              {
+                'address': s,
+                'queryStrategy': 'UseIP',
+                'domains': [for (final n in serverNames) 'full:${n.toLowerCase()}'],
+                // For these names only, and these names need no more: each
+                // server that doesn't answer takes 4 s of the 8 s that
+                // IRNet's lookups have.
+                'skipFallback': true,
+                if (s == dnsServers.last) 'finalQuery': true,
+              },
+          for (final s in dnsServers) {'address': s, 'queryStrategy': 'UseIPv4'}
+        ],
+        if (proxies.ownDns) 'tag': 'dns-internal',
         if (hosts.isNotEmpty) 'hosts': hosts,
       },
     };
   }
+
+  /// Reads the site's name from an app's IPv6 connection (TLS, HTTP) and
+  /// routes it again under that name, from the inbound "tun-[tag]". To the
+  /// VPN, the server then looks the name up and connects by whatever it has;
+  /// direct, the tunnel's DNS does, which gives out IPv4 (so a site that only
+  /// has IPv6 fails there). Without a name it goes on to the IPv6 address.
+  ///
+  /// The name wins over the address: over IPv6, a connection that names
+  /// another site than the one it's for (fake-TLS and HTTP proxies) goes to
+  /// the site it names.
+  ///
+  /// TCP only: answers to a UDP packet (QUIC) sent by name can come from the
+  /// site's IPv4 address, which the app didn't ask. Browsers then use TCP.
+  static Map<String, dynamic> _byName(String tag) => {
+        'tag': tag,
+        'protocol': 'loopback',
+        'settings': {
+          'inboundTag': 'tun-$tag',
+          'sniffing': {
+            'enabled': true,
+            'destOverride': ['http', 'tls'],
+            'routeOnly': false,
+          },
+        },
+      };
 
   /// Android Tunnel mode on phones with cloned apps (Samsung Dual Messenger):
   /// Xray reads the VPN interface itself instead of tun2socks, so the VPN can
@@ -618,6 +771,7 @@ class XrayConfigBuilder {
       rules: rules,
       bypassApps: const [],
       balanced: proxies.balanced,
+      ownDns: proxies.ownDns,
       onlyApps: onlyAppIds,
       appInbounds: const ['tun'],
     );
@@ -674,7 +828,7 @@ class XrayConfigBuilder {
       if (proxies.balanced) 'observatory': _observatory,
       'dns': {
         'servers': dnsServers,
-        if (proxies.balanced) 'tag': 'dns-internal',
+        if (proxies.ownDns) 'tag': 'dns-internal',
         if (hosts.isNotEmpty) 'hosts': hosts,
       },
     };
@@ -766,7 +920,10 @@ class XrayConfigBuilder {
           },
       ],
       'outbounds': [
-        for (var i = 0; i < entries.length; i++) bound(outbound(entries[i].profile, tag: 'out$i')),
+        // A test opens one site by name, which a connection reaches over
+        // IPv4 too, and there is no DNS here to look it up with.
+        for (var i = 0; i < entries.length; i++)
+          bound(outbound(entries[i].profile, tag: 'out$i', wireGuardIpv6: WireGuardIpv6.none)),
         {'tag': 'direct', 'protocol': 'freedom'},
       ],
       'routing': {
