@@ -21,8 +21,12 @@ class AppDatabase {
 
   static bool get isSupported => !kIsWeb;
 
-  /// The app-wide database, opened (and created) on first use.
-  static Future<Database> get instance => _instance ??= _openDefault();
+  /// The app-wide database, opened (and created) on first use. A failed open
+  /// isn't kept, so the next use tries again.
+  static Future<Database> get instance => _instance ??= _openDefault().catchError((Object e, StackTrace s) {
+        _instance = null;
+        Error.throwWithStackTrace(e, s);
+      });
 
   static Future<Database> _openDefault() async {
     final dir = await getApplicationSupportDirectory();
@@ -51,6 +55,8 @@ class AppDatabase {
           }
           await batch.commit(noResult: true);
         },
+        // An older IRNet that opens a newer database sets its version back but
+        // leaves the newer tables in place, so a table may already exist here.
         onUpgrade: (db, from, to) async {
           final batch = db.batch();
           if (from < 2) {
@@ -148,7 +154,7 @@ class AppDatabase {
 
   /// Simulated call tests (schema v2).
   static const _callTestTable = '''
-    CREATE TABLE call_test (
+    CREATE TABLE IF NOT EXISTS call_test (
       ts INTEGER NOT NULL,
       server TEXT NOT NULL,
       sent INTEGER NOT NULL,
@@ -172,7 +178,7 @@ class AppDatabase {
   /// was shown (`secs`) and its latest short reason. Minutes without a row
   /// weren't checked.
   static const _pathMinuteTable = '''
-    CREATE TABLE path_minute (
+    CREATE TABLE IF NOT EXISTS path_minute (
       ts INTEGER NOT NULL,
       problem TEXT NOT NULL,
       blame TEXT,

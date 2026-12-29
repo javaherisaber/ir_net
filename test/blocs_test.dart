@@ -208,6 +208,26 @@ void main() {
   });
 
   group('UsageBloc', () {
+    test('retrying after storage failed to open starts tracking', () async {
+      SharedPreferences.setMockInitialValues({});
+      var opens = 0;
+      final usage = UsageBloc(
+        httpClient: () => throw UnimplementedError('no network in tests'),
+        collectorFactory: FakeCollector.new,
+        database: () async => ++opens == 1 ? throw StateError('locked') : db,
+        reverse: null,
+      );
+      await usage.initialize();
+      expect((await usage.status.first).state, UsageCollectorState.failed);
+      // What the Retry button does.
+      await usage.setTracking(false);
+      expect(opens, 1);
+      await usage.setTracking(true);
+      expect((await usage.status.first).state, UsageCollectorState.running);
+      expect(opens, 2);
+      await usage.dispose();
+    });
+
     test('records deltas, skips local traffic, enriches and filters', () async {
       SharedPreferences.setMockInitialValues({});
       final collector = FakeCollector();

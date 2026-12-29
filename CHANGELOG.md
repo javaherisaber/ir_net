@@ -6,6 +6,7 @@
 - [windows][macOS][linux][android] fix a WireGuard server given by name, like Cloudflare WARP's, never connecting in Proxy mode, in Service mode on desktop, or in Tunnel mode on most Android phones
 - [windows][macOS][linux][android] fix a working WireGuard server that has no IPv6 showing "The VPN isn't answering" while connected and "Timeout" in the delay test, and Auto never switching to it
 - [macOS] the kill switch now keeps the network off while macOS asks for your password to set up Tunnel mode
+- [windows][macOS][linux][android] fix Data usage stopping with "Local storage unavailable", and Network quality no longer saving its history, after an older IRNet was opened on the same device. Your history is kept, and Retry now works
 
 # 2.5.1
 - [windows][macOS][linux][android] add "Iranian extra rules" to the VPN's settings: about 62,000 Iranian websites, every .ir address and 1,700 Iranian IP ranges skip the VPN, with nothing to download

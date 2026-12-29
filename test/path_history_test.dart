@@ -277,4 +277,22 @@ void main() {
     await v3.close();
     await dir.delete(recursive: true);
   });
+
+  test('a database an older version set back to version 2 opens again, and keeps its history', () async {
+    sqfliteFfiInit();
+    final dir = await Directory.systemTemp.createTemp('irnet_db');
+    final path = '${dir.path}/irnet.db';
+    final v3 = await AppDatabase.openAt(path, factory: databaseFactoryFfiNoIsolate);
+    await QualityStore(v3).savePathMinutes([verdict(60, PathProblem.fine, 12)]);
+    await v3.close();
+    // IRNet 2.2.1 and older: schema version 2, no onDowngrade.
+    final v2 = await databaseFactoryFfiNoIsolate.openDatabase(path, options: OpenDatabaseOptions(version: 2));
+    expect(await v2.getVersion(), 2);
+    await v2.close();
+    final again = await AppDatabase.openAt(path, factory: databaseFactoryFfiNoIsolate);
+    expect(await again.getVersion(), 3);
+    expect((await QualityStore(again).pathMinutes(from: 0, to: 120)).single.seconds, 12);
+    await again.close();
+    await dir.delete(recursive: true);
+  });
 }

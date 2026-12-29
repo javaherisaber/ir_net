@@ -190,6 +190,8 @@ class UsageBloc {
       _store = store;
       _enricher = enricher;
     } catch (e) {
+      // Lets [setTracking] (the Retry button) try again.
+      _initialized = false;
       _setStatus(UsageCollectorState.failed, message: 'Local storage unavailable: $e');
       return;
     }
@@ -330,7 +332,11 @@ class UsageBloc {
 
   Future<void> setTracking(bool enabled) async {
     await AppSharedPreferences.setUsageTracking(enabled);
-    if (_store == null) return;
+    if (_store == null) {
+      // Storage didn't open: start over, which also starts tracking.
+      if (enabled && _status.valueOrNull?.state == UsageCollectorState.failed) await initialize();
+      return;
+    }
     if (enabled) {
       await _start();
     } else {
