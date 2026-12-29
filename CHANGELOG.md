@@ -1,4 +1,4 @@
-# Unreleased
+# 2.5.2
 - [macOS][linux] fix many sites and apps not loading in Tunnel mode while the VPN shows as connected, when the server has no IPv6. macOS asks for your password once after this update, to update IRNet's Tunnel mode helper
 - [macOS][linux] fix sites and apps that skip the VPN not loading in Tunnel mode when your own internet connection has no IPv6
 - [macOS][linux] fix sites loading very slowly or not at all in Tunnel mode over a WireGuard server that has no IPv6
