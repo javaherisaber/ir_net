@@ -909,16 +909,24 @@ class XrayConfigBuilder {
   /// config on its own port, each routed to that config's outbound.
   /// [bindInterface]: in Tunnel mode, the physical interface the test
   /// connections must leave by, or they'd go through the VPN first.
-  static Map<String, dynamic> tester(List<({V2rayProfile profile, int port})> entries, {String? bindInterface}) {
+  /// [hosts]: as for [tunnel], the addresses to use for servers given by name.
+  static Map<String, dynamic> tester(List<({V2rayProfile profile, int port})> entries,
+      {String? bindInterface, Map<String, List<String>> hosts = const {}}) {
     Map<String, dynamic> bound(Map<String, dynamic> out) {
-      if (bindInterface == null) return out;
+      final pinned = hosts.isNotEmpty && out['protocol'] != 'wireguard';
+      if (bindInterface == null && !pinned) return out;
       final stream = (out['streamSettings'] as Map<String, dynamic>?) ?? <String, dynamic>{};
-      stream['sockopt'] = {...?(stream['sockopt'] as Map<String, dynamic>?), 'interface': bindInterface};
+      stream['sockopt'] = {
+        ...?(stream['sockopt'] as Map<String, dynamic>?),
+        if (pinned) ...pinnedSockopt,
+        if (bindInterface != null) 'interface': bindInterface,
+      };
       return {...out, 'streamSettings': stream};
     }
 
     return {
       'log': {'loglevel': 'warning'},
+      if (hosts.isNotEmpty) 'dns': {'hosts': hosts},
       'inbounds': [
         for (var i = 0; i < entries.length; i++)
           {

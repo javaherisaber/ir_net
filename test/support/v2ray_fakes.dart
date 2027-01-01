@@ -9,6 +9,16 @@ import 'package:ir_net/v2ray/xray_runner.dart';
 
 /// Records connects instead of starting a core or touching the OS proxy.
 class FakeEngine implements VpnEngine {
+  /// What [reconnectHelps] says, and how often it was asked.
+  bool helps = false;
+  int helpsAsked = 0;
+
+  @override
+  Future<bool> reconnectHelps() async {
+    helpsAsked++;
+    return helps;
+  }
+
   FakeEngine(this.assetDir);
   final Directory assetDir;
   final events$ = StreamController<EngineEvent>.broadcast();

@@ -375,7 +375,7 @@ PersistentKeepalive = 25
       expect(notes.single.title, 'VPN not responding');
 
       await Future<void>.delayed(const Duration(milliseconds: 250));
-      expect(engine.connects, hasLength(1), reason: 'a silent core is never restarted');
+      expect(engine.connects, hasLength(1), reason: 'the server doesn\'t answer either: a new connection wouldn\'t');
       expect(engine.disconnects, 0);
       // 10, 20, 40, 40… ms apart: a handful of checks, not one every tick.
       expect(engine.probes - 3, inInclusiveRange(4, 9));
@@ -390,6 +390,41 @@ PersistentKeepalive = 25
       final probes = engine.probes;
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(engine.probes, probes, reason: 'back to the minute check');
+    });
+
+    test('a VPN that stops answering while its server does connects again beside the old one', () async {
+      fastRetries();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+      engine.probeResult = () => engine.connects.length > 1;
+      engine.helps = true;
+      await bloc.checkHealth();
+      await bloc.checkHealth();
+      expect(engine.helpsAsked, 0, reason: 'not before it counts as not answering');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(engine.connects, hasLength(2));
+      expect(engine.disconnects, 0, reason: 'nothing goes around the VPN meanwhile');
+      expect(bloc.value.connection.isConnected, isTrue);
+      expect(bloc.value.connection.reconnecting, isFalse);
+      expect(notes.map((n) => n.title), ['VPN not responding', 'VPN reconnected']);
+    });
+
+    test('connecting again that doesn\'t help backs off like the checks', () async {
+      fastRetries();
+      await bloc.importText('trojan://pw@t.example.com:443?security=tls#T');
+      await bloc.connect();
+      engine.probeResult = () => false;
+      engine.helps = true;
+      await bloc.checkHealth();
+      await bloc.checkHealth();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(engine.connects.length, inInclusiveRange(3, 9));
+      expect(bloc.value.connection.reconnecting, isTrue);
+      expect(engine.disconnects, 0);
+      await bloc.disconnect();
+      final connects = engine.connects.length;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(engine.connects, hasLength(connects), reason: 'the user ended it');
     });
 
     test('after a network change one failed check is enough', () async {

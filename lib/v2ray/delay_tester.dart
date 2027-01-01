@@ -19,6 +19,8 @@ class DelayTester {
     this.batchSize = 40,
     this.concurrency = 12,
     this.bindInterface,
+    this.hosts = const {},
+    this.ports,
   });
 
   final XrayRunner? runner;
@@ -26,6 +28,13 @@ class DelayTester {
   /// Tunnel mode: the physical interface to test from (see
   /// VpnEngine.testInterface), so tests skip the VPN.
   final String? bindInterface;
+
+  /// Addresses to use for servers given by name, instead of looking them up.
+  final Map<String, List<String>> hosts;
+
+  /// Local ports for the first batch, when several testers run at once: they
+  /// might pick the same ones.
+  final List<int>? ports;
   final String url;
   final Duration timeout;
   final int batchSize;
@@ -60,13 +69,14 @@ class DelayTester {
   }
 
   Future<void> _runBatch(List<V2rayProfile> batch, DelayCallback onResult, {required bool allowSplit}) async {
-    final ports = await LocalPorts.free(batch.length);
+    final given = this.ports;
+    final ports = given != null && given.length == batch.length && allowSplit ? given : await LocalPorts.free(batch.length);
     final entries = [for (var i = 0; i < batch.length; i++) (profile: batch[i], port: ports[i])];
     XrayInstance? instance;
     String? failure;
     try {
       instance = await runner!.start(
-          XrayConfigBuilder.encode(XrayConfigBuilder.tester(entries, bindInterface: bindInterface)),
+          XrayConfigBuilder.encode(XrayConfigBuilder.tester(entries, bindInterface: bindInterface, hosts: hosts)),
           label: 'test');
       // All inbounds open together; the last one up means the core is ready.
       if (!await LocalPorts.waitFor(ports.last, instance)) {
@@ -209,6 +219,8 @@ class _Head {
 /// Reads HTTP heads and bodies off a socket, keeping what arrives early.
 class _Wire {
   _Wire(this.socket) {
+    // A reset while writing is reported there too; the reads tell of it.
+    socket.done.ignore();
     socket.listen((data) {
       _buffer.addAll(data);
       _wake();

@@ -1,6 +1,8 @@
 # Unreleased
 - [windows] fix many sites and apps not loading in Tunnel mode while the VPN shows as connected, and IRNet staying on "Detecting…": on computers with another network's DNS servers, Windows waited for those, which the tunnel blocks, and then failed the lookup. Windows asks for permission once after this update, to update IRNet's Tunnel mode helper
 - [windows][macOS][linux][android] fix some connections failing in Tunnel mode (on Android, with cloned apps) when the VPN server has IPv6 addresses and your own internet connection has none
+- [windows][macOS][linux][android] fix Tunnel mode (on Android, with cloned apps) connecting but loading nothing when one of the VPN server's addresses takes connections and passes nothing on: IRNet now tests each address and uses those that work
+- [windows][macOS][linux] fix the VPN staying on "Reconnecting…" in Tunnel mode while its server works: IRNet now connects again
 
 # 2.5.2
 - [macOS][linux] fix many sites and apps not loading in Tunnel mode while the VPN shows as connected, when the server has no IPv6. macOS asks for your password once after this update, to update IRNet's Tunnel mode helper

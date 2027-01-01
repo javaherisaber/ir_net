@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_v2ray/flutter_v2ray.dart';
 import 'package:path/path.dart' as p;
 
+import 'delay_tester.dart';
 import 'elevated_core.dart';
 import 'linux_tunnel_setup.dart';
 import 'mac_tunnel_helper.dart';
@@ -217,6 +218,10 @@ abstract class VpnEngine {
   /// Whether a request gets through the VPN right now.
   Future<bool> probe();
 
+  /// The VPN is on but doesn't answer: whether connecting again would help,
+  /// because its server answers outside it, at another address say.
+  Future<bool> reconnectHelps();
+
   /// In Auto: the outbound tag ("proxy-3") the core is using, when known.
   String? get activeOutboundTag;
 
@@ -267,6 +272,9 @@ class UnsupportedVpnEngine implements VpnEngine {
   Future<bool> probe() async => false;
 
   @override
+  Future<bool> reconnectHelps() async => false;
+
+  @override
   String? get activeOutboundTag => null;
 
   @override
@@ -287,6 +295,9 @@ class DesktopCores {
 
   Future<XrayInstance> local(String config, {required String assetDir}) =>
       ProcessXrayRunner(binary, assetDir: assetDir).start(config, label: 'vpn');
+
+  /// For tests: what tests the servers' addresses, if anything.
+  XrayRunner? get tester => null;
 
   /// macOS: installs or updates the root helper [tunnel] uses (one prompt).
   Future<void> prepareTunnel() async {
@@ -364,6 +375,7 @@ class _DesktopConnection {
     required this.config,
     required this.httpPort,
     required this.recovery,
+    this.profiles = const [],
     this.socksPort,
     this.sharePort,
     this.slot,
@@ -375,6 +387,9 @@ class _DesktopConnection {
 
   /// The core's config as it runs, to run it again should a change fail.
   final String config;
+
+  /// What it connects to.
+  final List<V2rayProfile> profiles;
 
   /// The local HTTP inbound (health checks go through it).
   final int httpPort;
@@ -715,13 +730,18 @@ class DesktopVpnEngine implements VpnEngine {
     final sharePort = await _pickSharePort(options.shareEntry, avoid: {http});
     final pinned = await pinServerAddresses(candidates);
     final profiles = pinned.profiles;
+    final hosts = {
+      ...pinned.hosts,
+      if (pinned.hosts.values.any((a) => a.length > 1))
+        ...await answeringAddresses(profiles, pinned.hosts, runner: _addressTester, bindInterface: interface),
+    };
     final resolved = Platform.isLinux && await _linuxResolvedActive();
     final config = XrayConfigBuilder.encode(XrayConfigBuilder.tunnel(profiles.first,
         httpPort: http,
         os: os,
         bypassLan: options.bypassLan,
         rules: options.rules,
-        hosts: pinned.hosts,
+        hosts: hosts,
         linuxResolved: resolved,
         balanced: profiles,
         fragment: options.fragment,
@@ -759,6 +779,7 @@ class DesktopVpnEngine implements VpnEngine {
       slot: slot,
       tunnelInterface: interface,
       recovery: started.recovery,
+      profiles: candidates,
     ));
     if (replaces != null) await _retire(replaces);
     return EngineSession(
@@ -769,6 +790,100 @@ class DesktopVpnEngine implements VpnEngine {
               'may go to your network\'s DNS server.'
           : null,
     );
+  }
+
+  XrayRunner? get _addressTester => _testCores != null ? _testCores.tester : testRunner;
+
+  /// Which of their addresses the servers of [profiles] answer at, fastest
+  /// first, by name (or by address, for a server given by that). One that
+  /// takes connections isn't enough: behind some names is a machine that lets
+  /// a client connect, and even opens the WebSocket, but passes nothing on, so
+  /// each is tested with a request through the server. [hosts]: the addresses
+  /// of each name. Servers that don't answer anywhere aren't in the result, nor
+  /// are WireGuard ones, whose name stands for one address anyway.
+  ///
+  /// Takes about as long as the request does, plus [grace] for the other
+  /// addresses, or [timeout] when a server doesn't answer at all.
+  static Future<Map<String, List<String>>> answeringAddresses(
+    List<V2rayProfile> profiles,
+    Map<String, List<String>> hosts, {
+    required XrayRunner? runner,
+    String? bindInterface,
+    Duration timeout = const Duration(seconds: 5),
+    Duration grace = const Duration(seconds: 1),
+    String url = DelayTester.defaultUrl,
+  }) async {
+    if (runner == null) return const {};
+    // One config for each name is enough: it's the address that is tested.
+    final servers = <String, V2rayProfile>{
+      for (final p in profiles)
+        if (p.isUsable && p.protocol != V2rayProtocol.wireguard) p.address: p,
+    };
+    List<String> of(String server) => hosts[server] ?? [server];
+    final found = {for (final s in servers.keys) s: <String, int>{}};
+    final enough = Completer<void>();
+    final testers = <DelayTester>[];
+    final tests = <Future<void>>[];
+    try {
+      // A core for each round, as one name has one set of addresses in it.
+      final rounds = [
+        for (var i = 0; i < 6; i++)
+          [for (final s in servers.entries) if (i < of(s.key).length) s]
+      ].where((r) => r.isNotEmpty).toList();
+      final ports = await LocalPorts.free(rounds.fold(0, (n, r) => n + r.length));
+      for (final (i, round) in rounds.indexed) {
+        final tester = DelayTester(
+          runner: runner,
+          bindInterface: bindInterface,
+          hosts: {for (final s in round) if (hosts.containsKey(s.key)) s.key: [of(s.key)[i]]},
+          ports: [for (final _ in round) ports.removeLast()],
+          timeout: timeout,
+          batchSize: round.length,
+          url: url,
+        );
+        testers.add(tester);
+        tests.add(tester.run([for (final s in round) s.value], (id, result) {
+          final ms = result.ms;
+          if (ms == null) return;
+          final server = round.firstWhere((s) => s.value.id == id).key;
+          found[server]![of(server)[i]] = ms;
+          if (found.values.every((a) => a.isNotEmpty)) {
+            Timer(grace, () {
+              if (!enough.isCompleted) enough.complete();
+            });
+          }
+        }));
+      }
+      await Future.any([Future.wait(tests), enough.future]);
+    } catch (e) {
+      debugPrint('V2Ray: testing the servers\' addresses failed: $e');
+    }
+    for (final t in testers) {
+      t.cancel();
+    }
+    for (final t in tests) {
+      unawaited(t.catchError((_) {}));
+    }
+    return {
+      for (final MapEntry(key: server, value: delays) in found.entries)
+        if (delays.isNotEmpty) server: delays.keys.toList()..sort((a, b) => delays[a]!.compareTo(delays[b]!)),
+    };
+  }
+
+  /// In a tunnel, whose server's address is fixed when it starts. In the other
+  /// modes Xray looks it up for each connection.
+  @override
+  Future<bool> reconnectHelps() async {
+    final live = _live;
+    if (live == null || live.mode != VpnMode.tunnel || live.instance.hasExited) return false;
+    try {
+      final pinned = await pinServerAddresses(live.profiles);
+      final answering = await answeringAddresses(pinned.profiles, pinned.hosts,
+          runner: _addressTester, bindInterface: live.tunnelInterface);
+      return answering.isNotEmpty && identical(_live, live);
+    } on VpnException {
+      return false;
+    }
   }
 
   /// Each server name's addresses from its last lookup that worked.
@@ -1210,6 +1325,10 @@ class AndroidVpnEngine implements VpnEngine {
         id, EngineSession(httpProxy: proxy, udpProxy: udp == null || udp.isEmpty ? null : udp, systemProxy: true)));
   }
 
+  /// The VPN service follows network changes, and looks the server up again.
+  @override
+  Future<bool> reconnectHelps() async => false;
+
   @override
   Future<bool> probe() async {
     if (!_running || _plugin == null) return false;
@@ -1316,13 +1435,19 @@ class AndroidVpnEngine implements VpnEngine {
     final Map<String, dynamic> config;
     if (xrayTun) {
       final pinned = await DesktopVpnEngine.pinServerAddresses(profiles);
+      final hosts = {
+        ...pinned.hosts,
+        if (pinned.hosts.values.any((a) => a.length > 1))
+          ...await DesktopVpnEngine.answeringAddresses(pinned.profiles, pinned.hosts,
+              runner: testRunner, bindInterface: await currentTestInterface()),
+      };
       config = XrayConfigBuilder.androidTunnel(pinned.profiles.first,
           socksPort: socks,
           httpPort: http,
           bypassLan: bypassLan,
           rules: rules,
           httpAuth: (user: 'irnet', pass: pass),
-          hosts: pinned.hosts,
+          hosts: hosts,
           balanced: pinned.profiles,
           fragment: options.fragment,
           bypassAppIds: options.bypassApps.isEmpty ? const [] : await _appIds(options.bypassApps),

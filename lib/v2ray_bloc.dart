@@ -414,7 +414,8 @@ class V2rayBloc {
   // config, the VPN stays on:
   //  - a core that runs but doesn't answer (a bad line) keeps running, so
   //    traffic stays in the tunnel; IRNet only checks again, with backoff
-  //    (Xray follows network and route changes by itself);
+  //    (Xray follows network and route changes by itself), unless the server
+  //    answers outside the tunnel: then it connects again beside the old one;
   //  - a core that stopped is started again at once, then with backoff;
   //  - the kill switch counts it as on, so it never cuts the network that
   //    the next attempt needs.
@@ -496,6 +497,22 @@ class V2rayBloc {
       c = value.connection;
       // The user took over, or the core stopped meanwhile (see below).
       if (!c.reconnecting || !c.isConnected) return;
+      // The server answers outside the VPN, so it isn't the line: connect again,
+      // the old connection stays until the new one is up.
+      final again = await engine.reconnectHelps();
+      c = value.connection;
+      if (!c.reconnecting || !c.isConnected || c.isBusy) return;
+      if (again) {
+        await _connect(c.profileId, auto: true);
+        c = value.connection;
+        if (!c.reconnecting || !c.isConnected) return;
+        if (await engine.probe()) {
+          _reconnected();
+          return;
+        }
+        c = value.connection;
+        if (!c.reconnecting || !c.isConnected) return;
+      }
       _scheduleRetry(reconnectDelay(_silentChecks++));
     } finally {
       _retryRunning = false;
@@ -1015,7 +1032,8 @@ class V2rayBloc {
     _stopWatching();
     _emit(value.copyWith(
       selectedId: targetId,
-      connection: before?.withChange(targetId) ??
+      // (A change by the user ends a reconnect; one that is the reconnect doesn't.)
+      connection: (still() ? before?.withChange(targetId).withReconnecting(true) : before?.withChange(targetId)) ??
           V2rayConnection(
               phase: ConnectionPhase.connecting,
               profileId: targetId,
@@ -1095,7 +1113,12 @@ class V2rayBloc {
       final error = e is VpnException ? e.message : e.toString();
       // A reconnect can't fix it (a shared VPN's hotspot can't be joined).
       final lasting = e is VpnException && e.lasting;
-      if (before != null && e is VpnChangeFailed && _stoppedWhileConnecting == null) {
+      if (before != null && still() && e is VpnChangeFailed && _stoppedWhileConnecting == null) {
+        // [_retry] goes on with the connection as it was.
+        _emit(value.copyWith(
+            connection: value.connection.withChangeFailed(
+                '${before.profileName ?? 'The VPN'} isn\'t answering, and connecting again didn\'t work: $error')));
+      } else if (before != null && e is VpnChangeFailed && _stoppedWhileConnecting == null) {
         _keep(before, targetId, targetName, error);
       } else if (before != null && e is! VpnRevoked && !lasting && value.settings.autoReconnect) {
         // It was on, and the change took it down: bring it back, as after
