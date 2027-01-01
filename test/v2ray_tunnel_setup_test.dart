@@ -2,9 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ir_net/v2ray/elevated_core.dart';
 import 'package:ir_net/v2ray/kill_switch.dart';
 import 'package:ir_net/v2ray/linux_tunnel_setup.dart';
 import 'package:ir_net/v2ray/share_link.dart';
+import 'package:ir_net/v2ray/windows_dns_rule.dart';
 import 'package:ir_net/v2ray/windows_tunnel_task.dart';
 import 'package:ir_net/v2ray/xray_config.dart';
 import 'package:ir_net/v2ray/xray_runner.dart';
@@ -251,6 +253,74 @@ function ask(id, user, local, active) { return String(rules[0]({ id: id }, { use
       expect(await runs(thirdPid), isFalse);
       await Future.wait(helpers);
     }, skip: !Platform.isWindows, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('a DNS rule keeps lookups in the tunnel, and goes with its helper', () async {
+      // The real functions on a key of this test's own, not Windows' rules.
+      const key = r'Software\IRNetTest\DnsPolicyConfig';
+      final script = '\$ErrorActionPreference = \'Stop\'\n'
+          '${WindowsDnsRule.functions.replaceFirst('LocalMachine', 'CurrentUser').replaceFirst(WindowsDnsRule.registryPath, key)}'
+          r"""
+function Update-DnsClient { }
+function Show([string]$step) {
+  $rules = $dnsHive.OpenSubKey($dnsRules)
+  $all = @(foreach ($n in $rules.GetSubKeyNames()) { $r = $rules.OpenSubKey($n); "$($r.GetValue('Name') -join ',')=$($r.GetValue('GenericDNSServers'))" })
+  "${step}: " + (($all | Sort-Object) -join ' ')
+}
+try {
+  $other = $dnsHive.CreateSubKey("$dnsRules\{other}")
+  $other.SetValue('Name', [string[]]@('.corp.example'), 'MultiString')
+  $other.SetValue('GenericDNSServers', '10.0.0.1', 'String')
+  $gone = $dnsHive.CreateSubKey("$dnsRules\{gone}")
+  $gone.SetValue('Comment', "${dnsOwner}999999", 'String')
+  $gone.SetValue('Name', [string[]]@('.'), 'MultiString')
+  $gone.SetValue('GenericDNSServers', '9.9.9.9', 'String')
+  Clear-TunnelDns 'Stale'; Show 'stale'
+  "error: " + (Set-TunnelDns $config); Show 'set'
+  Clear-TunnelDns 'Stale'; Show 'kept'
+  Clear-TunnelDns 'Own'; Show 'own'
+  [void](Set-TunnelDns $config); Clear-TunnelDns 'All'; Show 'all'
+} finally { $dnsHive.DeleteSubKeyTree('Software\IRNetTest', $false) }
+""";
+      final config = XrayConfigBuilder.encode(XrayConfigBuilder.tunnel(
+          ShareLinkParser.parse('trojan://pw@192.0.2.1:443?security=tls&sni=t.example.com#T'),
+          httpPort: 1,
+          os: 'windows'));
+      final file = File('${tmp.path}/dns.ps1')..writeAsStringSync("\$config = @'\n$config\n'@\n$script");
+      final r = await Process.run(
+          'powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file.path]);
+      expect('${r.stdout}'.trim().split(RegExp(r'\r?\n')).map((l) => l.trim()), [
+        'stale: .corp.example=10.0.0.1',
+        'error:',
+        'set: .=1.1.1.1;8.8.8.8 .corp.example=10.0.0.1',
+        'kept: .=1.1.1.1;8.8.8.8 .corp.example=10.0.0.1',
+        'own: .corp.example=10.0.0.1',
+        'all: .corp.example=10.0.0.1',
+      ], reason: '${r.stderr}');
+    }, skip: !Platform.isWindows);
+
+    test('the DNS rule comes with the core and goes before it', () {
+      final prompted = ElevatedCoreLauncher.windowsScript(binary: 'x', config: '{}', assetDir: 'a');
+      expect(_psStructure(prompted), isNull);
+      for (final script in [WindowsTunnelTask.helperScript, prompted]) {
+        final body = script.substring(script.indexOf(WindowsDnsRule.functions) + WindowsDnsRule.functions.length);
+        int at(String s) {
+          final i = body.indexOf(s);
+          expect(i, isNonNegative, reason: s);
+          return i;
+        }
+
+        expect(at("Clear-TunnelDns 'Stale'"), lessThan(at('run -c "')));
+        expect(at('run -c "'), lessThan(at('Test-CoreStarted (')));
+        expect(at('Test-CoreStarted ('), lessThan(at('Set-TunnelDns ')));
+        expect(at("Clear-TunnelDns 'Own'"), lessThan(at(r'Stop-Process -Id $p.Id')));
+      }
+    });
+
+    test('a rule left behind is cleared through the task', () async {
+      await task.clearStaleDns();
+      expect(jsonDecode(File(p.windows.join(task.requestDir, 'request.json')).readAsStringSync())['action'], 'dns-clear');
+      expect(WindowsTunnelTask.helperScript, contains("'dns-clear' {"));
+    });
 
     test('the kill switch goes through the task once it is set up', () async {
       final ks = WindowsKillSwitch(run: fakeRun, environment: env);

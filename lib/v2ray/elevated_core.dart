@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import 'windows_dns_rule.dart';
 import 'xray_runner.dart';
 
 typedef ProcessStarter = Future<Process> Function(String executable, List<String> arguments);
@@ -185,6 +186,7 @@ chmod 644 "\$DIR/exited" 2>/dev/null
   static String windowsScript({required String binary, required String config, required String assetDir}) => '''
 param([int]\$ParentPid, [string]\$OutDir)
 \$ErrorActionPreference = 'Stop'
+${WindowsDnsRule.functions}
 \$xray = ${_psQuote(binary)}
 \$assets = ${_psQuote(assetDir)}
 \$config = @'
@@ -192,14 +194,21 @@ $config
 '@
 \$conf = \$null
 \$p = \$null
+Clear-TunnelDns 'Stale'
 try {
   \$conf = Join-Path \$env:TEMP ('irnet-xray-' + [guid]::NewGuid().ToString('N') + '.json')
   [IO.File]::WriteAllText(\$conf, \$config)
   \$env:XRAY_LOCATION_ASSET = \$assets
   \$p = Start-Process -FilePath \$xray -ArgumentList ('run -c "' + \$conf + '"') -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path \$OutDir 'xray.log') -RedirectStandardError (Join-Path \$OutDir 'xray.err')
   Set-Content -Path (Join-Path \$OutDir 'pid') -Value \$p.Id
+  \$dnsSet = \$false
   while (\$true) {
-    Start-Sleep -Milliseconds 500
+    if (-not \$dnsSet -and (Test-CoreStarted (Join-Path \$OutDir 'xray.log'))) {
+      \$dnsSet = \$true
+      \$dnsError = Set-TunnelDns \$config
+      if (\$dnsError) { Set-Content -Path (Join-Path \$OutDir 'dns-error.txt') -Value \$dnsError }
+    }
+    Start-Sleep -Milliseconds \$(if (\$dnsSet) { 500 } else { 100 })
     if (Test-Path (Join-Path \$OutDir 'stop')) { break }
     if (-not (Get-Process -Id \$ParentPid -ErrorAction SilentlyContinue)) { break }
     if (\$p.HasExited) { break }
@@ -207,6 +216,7 @@ try {
 } catch {
   Set-Content -Path (Join-Path \$OutDir 'error.txt') -Value \$_.Exception.Message
 } finally {
+  Clear-TunnelDns 'Own'
   # Xray's WFP filters live in a dynamic session and its Wintun adapter with
   # the process, so Windows removes both even when it is stopped this way.
   if (\$p -and -not \$p.HasExited) { Stop-Process -Id \$p.Id -Force -ErrorAction SilentlyContinue; \$p.WaitForExit(5000) | Out-Null }

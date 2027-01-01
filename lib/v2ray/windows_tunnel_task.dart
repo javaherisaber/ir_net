@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'elevated_core.dart';
+import 'windows_dns_rule.dart';
 import 'xray_config.dart' show TunnelSlot;
 import 'xray_runner.dart';
 
@@ -109,7 +110,9 @@ class WindowsTunnelTask {
   Future<void> uninstall() async {
     await _runElevated('''
 \$ErrorActionPreference = 'SilentlyContinue'
+${WindowsDnsRule.functions}
 Stop-ScheduledTask -TaskName '$taskName'
+Clear-TunnelDns 'All'
 Unregister-ScheduledTask -TaskName '$taskName' -Confirm:\$false
 Remove-Item -LiteralPath (Join-Path \$env:ProgramData 'IRNet') -Recurse -Force
 ''', 'tunnel-uninstall.ps1');
@@ -208,6 +211,16 @@ Remove-Item -LiteralPath (Join-Path \$env:ProgramData 'IRNet') -Recurse -Force
     } catch (_) {}
   }
 
+  /// Removes the DNS rule a tunnel left behind when its helper was killed
+  /// (signing out, say), see [WindowsDnsRule].
+  Future<void> clearStaleDns() async {
+    try {
+      await _request('dns-clear');
+    } catch (e) {
+      debugPrint('V2Ray: clearing old tunnel DNS rules failed: $e');
+    }
+  }
+
   /// Kill switch: physical adapters off / back on, without a UAC prompt.
   Future<void> networkOff() async {
     final r = await _request('net-off');
@@ -268,6 +281,9 @@ $ErrorActionPreference = 'Stop'
 $program = Join-Path $env:ProgramData 'IRNet'
 $state = Join-Path $program 'state'
 $requests = Join-Path $env:LOCALAPPDATA 'IRNet\tunnel'
+'''
+      '${WindowsDnsRule.functions}'
+      r'''
 
 function Test-Plain([string]$path) {
   # Only plain files and folders inside the user's profile: no links or
@@ -364,6 +380,11 @@ switch ($request.action) {
     } catch { Write-State $done "Couldn't turn the network back on: $($_.Exception.Message)" }
     exit 0
   }
+  'dns-clear' {
+    Clear-TunnelDns 'Stale'
+    Write-State $done 'ok'
+    exit 0
+  }
   'tunnel' { }
   default { Write-State $done 'unknown request'; exit 2 }
 }
@@ -382,7 +403,7 @@ function Write-Answer([string]$value) {
 }
 
 # A new tunnel: clear what the last one left (not other requests' answers).
-foreach ($name in @('pid', 'exited', 'xray.log', 'xray.err', 'error.txt', 'config.json')) {
+foreach ($name in @('pid', 'exited', 'xray.log', 'xray.err', 'error.txt', 'dns-error.txt', 'config.json')) {
   Remove-Item -LiteralPath (Join-Path $state $name) -ErrorAction SilentlyContinue
 }
 $parent = 0
@@ -392,6 +413,7 @@ if (-not $text) { Write-Answer 'The tunnel config is missing'; exit 2 }
 $problem = Test-Config $text
 if ($problem) { Write-Answer "IRNet's helper refused the config: $problem"; exit 2 }
 
+Clear-TunnelDns 'Stale'
 $conf = Join-Path $state 'config.json'
 $p = $null
 try {
@@ -409,8 +431,14 @@ try {
   $p = Start-Process -FilePath (Join-Path $program 'xray.exe') -ArgumentList ('run -c "' + $conf + '"') -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $state 'xray.log') -RedirectStandardError (Join-Path $state 'xray.err')
   Write-State 'pid' $p.Id
   Write-Answer 'started'
+  $dnsSet = $false
   while ($true) {
-    Start-Sleep -Milliseconds 500
+    if (-not $dnsSet -and (Test-CoreStarted (Join-Path $state 'xray.log'))) {
+      $dnsSet = $true
+      $dnsError = Set-TunnelDns $text
+      if ($dnsError) { Write-State 'dns-error.txt' $dnsError }
+    }
+    Start-Sleep -Milliseconds $(if ($dnsSet) { 500 } else { 100 })
     if (Test-Path -LiteralPath (Join-Path $requests $stop)) { break }
     if (-not (Get-Process -Id $parent -ErrorAction SilentlyContinue)) { break }
     if ($p.HasExited) { break }
@@ -419,6 +447,7 @@ try {
   Write-State 'error.txt' $_.Exception.Message
   if (-not (Test-Path -LiteralPath (Join-Path $answers $done))) { Write-Answer $_.Exception.Message }
 } finally {
+  Clear-TunnelDns 'Own'
   # Xray's WFP filters live in a dynamic session and its Wintun adapter with
   # the process, so Windows removes both even when it is stopped this way.
   if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; $p.WaitForExit(5000) | Out-Null }

@@ -1,3 +1,6 @@
+# Unreleased
+- [windows] fix many sites and apps not loading in Tunnel mode while the VPN shows as connected, and IRNet staying on "Detecting…": on computers with another network's DNS servers, Windows waited for those, which the tunnel blocks, and then failed the lookup. Windows asks for permission once after this update, to update IRNet's Tunnel mode helper
+
 # 2.5.2
 - [macOS][linux] fix many sites and apps not loading in Tunnel mode while the VPN shows as connected, when the server has no IPv6. macOS asks for your password once after this update, to update IRNet's Tunnel mode helper
 - [macOS][linux] fix sites and apps that skip the VPN not loading in Tunnel mode when your own internet connection has no IPv6

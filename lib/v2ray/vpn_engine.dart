@@ -947,6 +947,7 @@ class DesktopVpnEngine implements VpnEngine {
       for (final slot in TunnelSlot.values) {
         await WindowsTunnelTask().stopCore(slot);
       }
+      await WindowsTunnelTask().clearStaleDns();
     }
     final tunnel = record['tunnelDir'] as String?;
     if (tunnel != null && Directory(tunnel).existsSync()) {
