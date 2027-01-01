@@ -103,7 +103,7 @@ void main() {
       expect(rules.first['outboundTag'], 'dns-out');
       expect(rules[1], {'inboundTag': ['dns-internal'], 'balancerTag': 'auto'});
       for (final o in (c['outbounds'] as List).cast<Map>().where((o) => '${o['tag']}'.startsWith('proxy-'))) {
-        expect((o['streamSettings'] as Map)['sockopt'], {'domainStrategy': 'UseIP'});
+        expect((o['streamSettings'] as Map)['sockopt'], XrayConfigBuilder.pinnedSockopt);
       }
       expect(c['log'], {'loglevel': 'warning'}, reason: 'the privileged helpers refuse any "access" key');
     });

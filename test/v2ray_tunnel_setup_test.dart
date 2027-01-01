@@ -298,7 +298,7 @@ try {
       ], reason: '${r.stderr}');
     }, skip: !Platform.isWindows);
 
-    test('the DNS rule comes with the core and goes before it', () {
+    test('the DNS rule comes before the core and goes before it', () {
       final prompted = ElevatedCoreLauncher.windowsScript(binary: 'x', config: '{}', assetDir: 'a');
       expect(_psStructure(prompted), isNull);
       for (final script in [WindowsTunnelTask.helperScript, prompted]) {
@@ -309,9 +309,9 @@ try {
           return i;
         }
 
-        expect(at("Clear-TunnelDns 'Stale'"), lessThan(at('run -c "')));
-        expect(at('run -c "'), lessThan(at('Test-CoreStarted (')));
-        expect(at('Test-CoreStarted ('), lessThan(at('Set-TunnelDns ')));
+        expect(at("Clear-TunnelDns 'Stale'"), lessThan(at('Set-TunnelDns ')));
+        expect(at('Set-TunnelDns '), lessThan(at('run -c "')),
+            reason: 'a lookup between the filters and the rule would hang');
         expect(at("Clear-TunnelDns 'Own'"), lessThan(at(r'Stop-Process -Id $p.Id')));
       }
     });

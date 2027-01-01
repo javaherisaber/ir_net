@@ -18,10 +18,10 @@ class WindowsDnsRule {
   static const registryPath = r'SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig';
 
   /// Functions for both helpers:
-  /// - `Test-CoreStarted <log>`: the core is up, and its routes with it.
   /// - `Set-TunnelDns <config>`: adds the rule, for the DNS servers of the
-  ///   config's TUN. Returns what went wrong, if anything: the tunnel runs on
-  ///   without it.
+  ///   config's TUN. Before the core starts: a lookup made once the filters
+  ///   are there, but not yet the rule, would hang. Returns what went wrong,
+  ///   if anything: the tunnel runs on without it.
   /// - `Clear-TunnelDns <which>`: removes the rule of this helper (`Own`),
   ///   those of helpers that are gone (`Stale`), or every one (`All`).
   ///
@@ -39,10 +39,6 @@ $dnsOwner = 'IRNet tunnel, helper '
 function Update-DnsClient {
   & sc.exe control dnscache paramchange | Out-Null
   Clear-DnsClientCache -ErrorAction SilentlyContinue
-}
-
-function Test-CoreStarted([string]$log) {
-  return [bool](Select-String -LiteralPath $log -Pattern 'core: Xray \S+ started' -Quiet -ErrorAction SilentlyContinue)
 }
 
 function Set-TunnelDns([string]$json) {

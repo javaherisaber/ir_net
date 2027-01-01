@@ -336,7 +336,7 @@ class XrayConfigBuilder {
           wireGuardIpv6: balanced ? WireGuardIpv6.none : wireGuardIpv6);
       final stream = out['streamSettings'];
       if (stream is Map<String, dynamic>) {
-        if (hosts.isNotEmpty) stream['sockopt'] = {'domainStrategy': 'UseIP'};
+        if (hosts.isNotEmpty) stream['sockopt'] = pinnedSockopt;
         if (fragment != null && fragmentApplies(p)) {
           stream['finalmask'] = {
             'tcp': [
@@ -843,6 +843,16 @@ class XrayConfigBuilder {
     stream['sockopt'] = {...?(stream['sockopt'] as Map<String, dynamic>?), 'interface': unboundInterface};
     return {...out, 'streamSettings': stream};
   }
+
+  /// How the core connects to a server whose addresses were looked up
+  /// beforehand. By itself Xray picks one of them at random, also an IPv6 one
+  /// on a line without IPv6: with two of each, 1 connection in 20 failed. So
+  /// it tries them in turn, IPv4 first, the next one after 250 ms or as soon
+  /// as one fails, and keeps the first that connects.
+  static const pinnedSockopt = <String, dynamic>{
+    'domainStrategy': 'UseIP',
+    'happyEyeballs': {'tryDelayMs': 250},
+  };
 
   /// The TUN's point-to-point network (Xray's own macOS/FreeBSD default).
   static const tunGateway = ['169.254.10.1/30'];

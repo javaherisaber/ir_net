@@ -428,17 +428,13 @@ try {
     } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $assets }
   }
   $env:XRAY_LOCATION_ASSET = $assets
+  $dnsError = Set-TunnelDns $text
+  if ($dnsError) { Write-State 'dns-error.txt' $dnsError }
   $p = Start-Process -FilePath (Join-Path $program 'xray.exe') -ArgumentList ('run -c "' + $conf + '"') -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $state 'xray.log') -RedirectStandardError (Join-Path $state 'xray.err')
   Write-State 'pid' $p.Id
   Write-Answer 'started'
-  $dnsSet = $false
   while ($true) {
-    if (-not $dnsSet -and (Test-CoreStarted (Join-Path $state 'xray.log'))) {
-      $dnsSet = $true
-      $dnsError = Set-TunnelDns $text
-      if ($dnsError) { Write-State 'dns-error.txt' $dnsError }
-    }
-    Start-Sleep -Milliseconds $(if ($dnsSet) { 500 } else { 100 })
+    Start-Sleep -Milliseconds 500
     if (Test-Path -LiteralPath (Join-Path $requests $stop)) { break }
     if (-not (Get-Process -Id $parent -ErrorAction SilentlyContinue)) { break }
     if ($p.HasExited) { break }

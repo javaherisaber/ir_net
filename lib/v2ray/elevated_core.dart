@@ -199,16 +199,12 @@ try {
   \$conf = Join-Path \$env:TEMP ('irnet-xray-' + [guid]::NewGuid().ToString('N') + '.json')
   [IO.File]::WriteAllText(\$conf, \$config)
   \$env:XRAY_LOCATION_ASSET = \$assets
+  \$dnsError = Set-TunnelDns \$config
+  if (\$dnsError) { Set-Content -Path (Join-Path \$OutDir 'dns-error.txt') -Value \$dnsError }
   \$p = Start-Process -FilePath \$xray -ArgumentList ('run -c "' + \$conf + '"') -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path \$OutDir 'xray.log') -RedirectStandardError (Join-Path \$OutDir 'xray.err')
   Set-Content -Path (Join-Path \$OutDir 'pid') -Value \$p.Id
-  \$dnsSet = \$false
   while (\$true) {
-    if (-not \$dnsSet -and (Test-CoreStarted (Join-Path \$OutDir 'xray.log'))) {
-      \$dnsSet = \$true
-      \$dnsError = Set-TunnelDns \$config
-      if (\$dnsError) { Set-Content -Path (Join-Path \$OutDir 'dns-error.txt') -Value \$dnsError }
-    }
-    Start-Sleep -Milliseconds \$(if (\$dnsSet) { 500 } else { 100 })
+    Start-Sleep -Milliseconds 500
     if (Test-Path (Join-Path \$OutDir 'stop')) { break }
     if (-not (Get-Process -Id \$ParentPid -ErrorAction SilentlyContinue)) { break }
     if (\$p.HasExited) { break }

@@ -125,7 +125,10 @@ void main() {
       expect(c['routing']['domainStrategy'], 'IPIfNonMatch');
       final outbounds = c['outbounds'] as List;
       expect(outbounds.map((o) => o['tag']), ['proxy', 'direct', 'block', 'dns-out', 'by-name', 'direct-by-name']);
-      expect(outbounds[0]['streamSettings']['sockopt'], {'domainStrategy': 'UseIP'});
+      expect(outbounds[0]['streamSettings']['sockopt'], {
+        'domainStrategy': 'UseIP',
+        'happyEyeballs': {'tryDelayMs': 250}
+      }, reason: 'else Xray dials one address at random, also an IPv6 one on a line without IPv6');
       expect(outbounds[1]['streamSettings'], {
         'sockopt': {'domainStrategy': 'UseIP'}
       });
@@ -164,7 +167,8 @@ void main() {
       });
       final outbounds = c['outbounds'] as List;
       expect(outbounds.map((o) => o['tag']), ['proxy', 'direct', 'block', 'dns-out']);
-      expect(outbounds[0]['streamSettings']['sockopt'], {'domainStrategy': 'UseIP', 'interface': 'irnet-unbound'},
+      expect(outbounds[0]['streamSettings']['sockopt'],
+          {...XrayConfigBuilder.pinnedSockopt, 'interface': 'irnet-unbound'},
           reason: 'the server\'s name is pinned: reaching it never needs DNS through the tunnel; '
               'the VPN service binds the connections to the network, and until then to nothing');
       expect(outbounds[1]['streamSettings']['sockopt'], {'domainStrategy': 'UseIP', 'interface': 'irnet-unbound'});
